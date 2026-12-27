@@ -14,7 +14,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from tracker.models import ReadingEntry, Series, UserSeries, format_chapter_value
-from .library_sync import record_chapter_progress, resolve_or_create_user_series
+from .library_sync import record_chapter_progress, resolve_or_create_user_series, url_series_key
 from .models import TranslatedChapter
 
 
@@ -260,6 +260,13 @@ def api_extract_chapter(request):
     if linked_user_series:
         _sync_series_bridge(linked_user_series, resolved_url, ch_decimal, source_lang, target_lang)
         progress_updated = record_chapter_progress(linked_user_series, ch_decimal)
+        # Rattacher aussi d'anciens chapitres traduits de la même série (même domaine/slug) encore non liés
+        series_url_k = url_series_key(resolved_url)
+        if series_url_k:
+            for orphan in TranslatedChapter.objects.filter(user=request.user, series__isnull=True, source_mode='url'):
+                if url_series_key(orphan.source_url) == series_url_k:
+                    orphan.series = linked_series
+                    orphan.save(update_fields=['series'])
 
     # Sauvegarde légère en BDD : métadonnées uniquement, zéro image
     history_entry, _ = TranslatedChapter.objects.update_or_create(

@@ -110,11 +110,11 @@
 
             <div class="sm:col-span-3">
                 <select name="sort" class="select select-bordered select-sm h-10 w-full rounded-xl bg-base-200/70 border-base-content/10">
-                    <option value="">Trier : Récent</option>
+                    <option value="">Trier : Activité récente</option>
+                    <option value="-added_at" {% if request.GET.sort == '-added_at' %}selected{% endif %}>Récemment ajoutées</option>
                     <option value="title" {% if request.GET.sort == 'title' %}selected{% endif %}>Titre A → Z</option>
                     <option value="-title" {% if request.GET.sort == '-title' %}selected{% endif %}>Titre Z → A</option>
-                    <option value="-added_at" {% if request.GET.sort == '-added_at' %}selected{% endif %}>Plus récent</option>
-                    <option value="added_at" {% if request.GET.sort == 'added_at' %}selected{% endif %}>Plus ancien</option>
+                    <option value="added_at" {% if request.GET.sort == 'added_at' %}selected{% endif %}>Plus anciennes</option>
                     <option value="-score" {% if request.GET.sort == '-score' %}selected{% endif %}>Meilleure note</option>
                     <option value="score" {% if request.GET.sort == 'score' %}selected{% endif %}>Note croissante</option>
                 </select>

@@ -9,7 +9,8 @@ from django.contrib.auth.forms import UserCreationForm, PasswordChangeForm, Pass
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.models import User
 from django.contrib.auth.views import PasswordResetConfirmView
-from django.db.models import Count, Avg, Max
+from django.db.models import Count, Avg, F, Max
+from django.db.models.functions import Coalesce
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django import forms
@@ -84,12 +85,15 @@ def dashboard(request):
         .select_related('user_series__series')[:6]
     )
 
-    # Séries en cours (pour carrousel "Reprendre la lecture" façon site de scans)
+    # Séries en cours (pour carrousel "Reprendre la lecture" trié par dernière activité)
     ongoing_series = list(
         UserSeries.objects.filter(user=user, status='en_cours')
         .select_related('series')
-        .annotate(last_chapter=Max('reading_entries__chapter_number'))
-        .order_by('-added_at')[:10]
+        .annotate(
+            last_chapter=Max('reading_entries__chapter_number'),
+            last_activity=Coalesce(Max('reading_entries__read_at'), F('added_at')),
+        )
+        .order_by('-last_activity')[:10]
     )
 
     # Favoris
@@ -159,31 +163,31 @@ def library(request):
     if search:
         queryset = queryset.filter(series__title__icontains=search)
 
-    # Tri
-    sort = request.GET.get('sort')
-    if sort:
-        if sort == 'title':
-            queryset = queryset.order_by('series__title')
-        elif sort == '-title':
-            queryset = queryset.order_by('-series__title')
-        elif sort == '-added_at':
-            queryset = queryset.order_by('-added_at')
-        elif sort == 'added_at':
-            queryset = queryset.order_by('added_at')
-        elif sort == '-score':
-            queryset = queryset.order_by('-score')
-        elif sort == 'score':
-            queryset = queryset.order_by('score')
-    else:
-        queryset = queryset.order_by('-added_at')
-
-    # Annotation du dernier chapitre lu
+    # Annotation du dernier chapitre lu et de la dernière activité (lecture ou ajout)
     queryset = queryset.annotate(
-        last_chapter=Max('reading_entries__chapter_number')
+        last_chapter=Max('reading_entries__chapter_number'),
+        last_activity=Coalesce(Max('reading_entries__read_at'), F('added_at')),
     )
 
-    # Pagination
-    paginator = Paginator(queryset, 12)
+    # Tri (par défaut : dernière activité — toute série lue ou traduite remonte immédiatement en 1re position)
+    sort = request.GET.get('sort')
+    if sort == 'title':
+        queryset = queryset.order_by('series__title')
+    elif sort == '-title':
+        queryset = queryset.order_by('-series__title')
+    elif sort == '-added_at':
+        queryset = queryset.order_by('-added_at')
+    elif sort == 'added_at':
+        queryset = queryset.order_by('added_at')
+    elif sort == '-score':
+        queryset = queryset.order_by('-score')
+    elif sort == 'score':
+        queryset = queryset.order_by('score')
+    else:
+        queryset = queryset.order_by('-last_activity', '-added_at')
+
+    # Pagination (24 séries par page = 4 lignes complètes sur desktop)
+    paginator = Paginator(queryset, 24)
     page = request.GET.get('page')
     user_series_list = paginator.get_page(page)
 
