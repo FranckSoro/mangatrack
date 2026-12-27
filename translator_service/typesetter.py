@@ -89,9 +89,13 @@ def _compute_bubble_interior(
     img_h, img_w = cleaned_rgb.shape[:2]
     bg_rgb = np.array(_hex_to_rgb(bubble.bg_color, (255, 255, 255)), dtype=np.float32)
 
-    # Search bounds: use parent RT-DETR bubble region if available, otherwise generous window around text
+    # Search bounds: union of parent RT-DETR bubble region AND full text box (so clipped bubble boxes never cut off lines!)
     if bubble.parent_bubble_box:
         px1, py1, px2, py2 = bubble.parent_bubble_box
+        px1 = min(px1, bubble.x - 20)
+        py1 = min(py1, bubble.y - 20)
+        px2 = max(px2, bubble.x + bubble.w + 20)
+        py2 = max(py2, bubble.y + bubble.h + 20)
     else:
         px1 = max(0, bubble.x - max(40, bubble.w // 2))
         py1 = max(0, bubble.y - max(40, bubble.h))
@@ -203,7 +207,8 @@ def _wrap_text_balanced(
     - Avoids leaving French/English prepositions & articles dangling at the end of a line
     - Balances line widths evenly, with gentle diamond/oval shaping for 3+ lines in round bubbles!
     """
-    words = text.split()
+    # Split on regular ASCII spaces ONLY so French NBSP ('\u00a0!' / '\u00a0?') stays glued to its word!
+    words = [w for w in text.split(" ") if w]
     if not words:
         return []
 

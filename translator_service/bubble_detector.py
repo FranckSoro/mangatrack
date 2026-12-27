@@ -145,19 +145,43 @@ def _containment(a: ComicRegion, b: ComicRegion) -> float:
 
 
 def _nms_regions(regions: List[ComicRegion], iou_thresh: float = 0.5, contain_thresh: float = 0.60) -> List[ComicRegion]:
-    """Suppress both duplicate IoU boxes AND nested sub-boxes inside the same speech bubble."""
+    """
+    Merge tile-split overlapping halves of the same bubble/text box (e.g. a 500px spiky bubble
+    crossing y=4500 between two vertical tiles!) and suppress nested duplicate sub-boxes.
+    """
     if len(regions) <= 1:
         return regions
     # Prefer higher confidence, and for near-ties prefer the fuller enclosing box
     ordered = sorted(regions, key=lambda r: (round(r.score, 2), r.w * r.h), reverse=True)
     kept: List[ComicRegion] = []
     for cand in ordered:
-        if any(
-            cand.kind == ex.kind and (_iou(cand, ex) > iou_thresh or _containment(cand, ex) > contain_thresh)
-            for ex in kept
-        ):
-            continue
-        kept.append(cand)
+        merged = False
+        for ex in kept:
+            if cand.kind != ex.kind:
+                continue
+            iou = _iou(cand, ex)
+            cont = _containment(cand, ex)
+            # Check horizontal alignment + partial vertical overlap (typical of a tall bubble cut across a tile seam!)
+            ix1 = max(cand.x1, ex.x1)
+            ix2 = min(cand.x2, ex.x2)
+            iy1 = max(cand.y1, ex.y1)
+            iy2 = min(cand.y2, ex.y2)
+            h_ov = max(0, ix2 - ix1) / max(1.0, float(min(cand.w, ex.w)))
+            v_ov = max(0, iy2 - iy1) / max(1.0, float(min(cand.h, ex.h)))
+            is_tile_split_same = (h_ov >= 0.72 and v_ov >= 0.25 and abs(cand.x1 - ex.x1) < 60 and abs(cand.x2 - ex.x2) < 60)
+
+            if iou > iou_thresh or cont > contain_thresh or is_tile_split_same:
+                # Union the overlapping halves so a tile-clipped bubble becomes 100% complete!
+                if is_tile_split_same or iou > iou_thresh:
+                    ex.x1 = min(ex.x1, cand.x1)
+                    ex.y1 = min(ex.y1, cand.y1)
+                    ex.x2 = max(ex.x2, cand.x2)
+                    ex.y2 = max(ex.y2, cand.y2)
+                    ex.score = max(ex.score, cand.score)
+                merged = True
+                break
+        if not merged:
+            kept.append(cand)
     return kept
 
 

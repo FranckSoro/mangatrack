@@ -806,6 +806,18 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
         if not bubble.is_complex_bg:
             if bubble.bubble_kind == "bubble" and bubble.parent_bubble_box is not None:
                 bx1, by1, bx2, by2 = bubble.parent_bubble_box
+                # Always expand ROI to cover the full union of parent_bubble, parent_text, and all OCR lines!
+                # (RT-DETR occasionally clips a spiky bubble's top/bottom border below/above the top text line.)
+                bx1 = min(bx1, bubble.x - 16)
+                by1 = min(by1, bubble.y - 16)
+                bx2 = max(bx2, bubble.x + bubble.w + 16)
+                by2 = max(by2, bubble.y + bubble.h + 16)
+                if bubble.parent_text_box is not None:
+                    tx1, ty1, tx2, ty2 = bubble.parent_text_box
+                    bx1 = min(bx1, tx1 - 16)
+                    by1 = min(by1, ty1 - 16)
+                    bx2 = max(bx2, tx2 + 16)
+                    by2 = max(by2, ty2 + 16)
                 bx1, by1 = max(0, bx1), max(0, by1)
                 bx2, by2 = min(img_w, bx2), min(img_h, by2)
                 safe_interior = _build_safe_bubble_interior_mask(img_rgb, bx1, by1, bx2, by2, bg_rgb)
