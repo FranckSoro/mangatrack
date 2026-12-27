@@ -22,6 +22,8 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+from .runtime_config import ONNX_INTER_THREADS, ONNX_INTRA_THREADS, ONNX_MEM_ARENA
+
 DETECTOR_URL = "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/detector_int8.onnx"
 DEFAULT_DETECTOR_PATH = Path(__file__).resolve().parent / "models" / "comic_bubble_detector_int8.onnx"
 
@@ -106,10 +108,10 @@ def get_bubble_detector_session():
                 providers = ["CPUExecutionProvider"]
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            opts.enable_cpu_mem_arena = False
-            opts.enable_mem_pattern = False
-            opts.intra_op_num_threads = 1
-            opts.inter_op_num_threads = 1
+            opts.enable_cpu_mem_arena = ONNX_MEM_ARENA
+            opts.enable_mem_pattern = ONNX_MEM_ARENA
+            opts.intra_op_num_threads = ONNX_INTRA_THREADS
+            opts.inter_op_num_threads = ONNX_INTER_THREADS
             _session = ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
             logger.info("Comic bubble detector loaded with providers: %s", _session.get_providers())
             return _session

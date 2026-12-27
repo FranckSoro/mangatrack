@@ -152,6 +152,11 @@ def translator_reader(request, history_id):
     # Liste des planches récemment extraites (évite un double appel /api/extract après redirection)
     cached_extract = cache.get(f"mt_extract:{chapter.id}")
     skip_free = request.GET.get('skip_free', '0') == '1'
+    default_conc = 2 if os.getenv('VERCEL') else 4
+    try:
+        reader_concurrency = max(1, min(6, int(os.getenv('READER_CONCURRENCY', default_conc))))
+    except ValueError:
+        reader_concurrency = default_conc
 
     return render(
         request,
@@ -165,6 +170,7 @@ def translator_reader(request, history_id):
             'chapter_num_display': format_chapter_value(chapter.chapter_number) if chapter.chapter_number is not None else '',
             'cached_extract_json': json.dumps(cached_extract) if cached_extract else 'null',
             'skip_free': skip_free,
+            'reader_concurrency': reader_concurrency,
             'translator_public_url': getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/'),
         },
     )

@@ -16,6 +16,7 @@ from typing import Dict, List
 import cv2
 import numpy as np
 
+from .runtime_config import ONNX_INTER_THREADS, ONNX_INTRA_THREADS, ONNX_MEM_ARENA
 from .style_and_inpaint import OCRLine
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ def _build_rapidocr_engine(lang_hint: str = "auto"):
         "Global.use_cls": False,  # Manga/webtoon dialogue is never upside-down 180°; disabling cls prevents flipping jagged fonts like "WH-WHAT?!" into "ie1VHM-HM"!
         "Det.limit_side_len": 960,
         "Det.box_thresh": 0.50,
+        "EngineConfig.onnxruntime.intra_op_num_threads": ONNX_INTRA_THREADS,
+        "EngineConfig.onnxruntime.inter_op_num_threads": ONNX_INTER_THREADS,
+        "EngineConfig.onnxruntime.enable_cpu_mem_arena": ONNX_MEM_ARENA,
     }
     entry = lang_map.get(lang_hint)
     if entry is not None:
@@ -383,8 +387,10 @@ def detect_ocr_lines_in_regions(
         band_has_region = any(r.y2 > y + 80 and r.y1 < y2 - 80 for r in targets)
         if not band_has_region:
             tile = img_rgb[y:y2, :]
-            # Quick check: skip nearly blank solid margins (low contrast)
-            if float(np.std(tile[::8, ::8])) > 12.0:
+            sample = tile[::8, ::8]
+            # Only run the fallback full-band OCR on dark/moody panels where RT-DETR occasionally misses
+            # floating white/red narration text — skips bright colorful artwork panels with zero bubbles!
+            if float(np.std(sample)) > 12.0 and (float(np.mean(sample)) < 95.0 or float(np.mean(sample < 40)) > 0.35):
                 fallback_lines = _run_ocr_on_tile(
                     engine,
                     tile,

@@ -27,6 +27,14 @@ from .extractor import ExtractionError, extract_chapter_from_url, fetch_image_by
 from .filters import filter_bubbles_for_quality
 from .lama_inpainter import get_lama_session
 from .ocr_engine import detect_ocr_lines, detect_ocr_lines_in_regions, get_ocr_engine
+from .runtime_config import (
+    INFERENCE_CONCURRENCY,
+    IS_LOW_MEM,
+    ONNX_INTRA_THREADS,
+    PAGE_CACHE_ITEMS,
+    PROFILE_NAME,
+    RAW_IMAGE_CACHE_BYTES,
+)
 from .style_and_inpaint import (
     OCRLine,
     TextBubble,
@@ -137,10 +145,10 @@ class EphemeralBytesCache:
                 self._total_bytes -= len(evicted[1])
 
 
-page_cache = EphemeralPageCache(max_items=6, ttl_seconds=300)
-raw_image_cache = EphemeralBytesCache(max_bytes=12 * 1024 * 1024, ttl_seconds=300)
-# Serialize heavy ONNX/image processing per container instance so tall webtoon strips never OOM (SIGKILL 137)
-_INFERENCE_SEMAPHORE = threading.Semaphore(1)
+page_cache = EphemeralPageCache(max_items=PAGE_CACHE_ITEMS, ttl_seconds=300)
+raw_image_cache = EphemeralBytesCache(max_bytes=RAW_IMAGE_CACHE_BYTES, ttl_seconds=300)
+# Vercel Hobby (2GB / 1 vCPU): Semaphore(1); Local / multi-core VPS: parallel page inference
+_INFERENCE_SEMAPHORE = threading.Semaphore(INFERENCE_CONCURRENCY)
 
 
 class ExtractRequest(BaseModel):
@@ -340,7 +348,7 @@ def _scan_page_bytes(
         scan_bubbles = [_serialize_scan_bubble(b) for b in bubbles]
 
         del img_rgb
-        if img_h > 5000:
+        if IS_LOW_MEM and img_h > 5000:
             gc.collect()
 
     return {
@@ -388,7 +396,7 @@ def _render_page_bytes(
         translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
 
         del img_rgb, cleaned_rgb, typeset_rgb
-        if img_h > 5000:
+        if IS_LOW_MEM and img_h > 5000:
             gc.collect()
 
     return {
@@ -507,7 +515,7 @@ def _process_page_bytes(
         translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
 
         del img_rgb, cleaned_rgb, typeset_rgb
-        if img_h > 5000:
+        if IS_LOW_MEM and img_h > 5000:
             gc.collect()
 
     payload = {
@@ -537,6 +545,9 @@ def health():
     backend_label = "groq+google_fallback" if groq_configured else os.getenv("TRANSLATOR_BACKEND", "free_google")
     return {
         "status": "ok",
+        "profile": PROFILE_NAME,
+        "inference_concurrency": INFERENCE_CONCURRENCY,
+        "onnx_threads": ONNX_INTRA_THREADS,
         "bubble_detector": "rtdetr-comic-int8" if detector_ready else "heuristic",
         "ocr_engine": "rapidocr-onnx",
         "inpainter": "lama-onnx" if lama_ready else "opencv",

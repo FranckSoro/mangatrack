@@ -525,6 +525,7 @@
     <script>
         const CSRF_TOKEN = "{{ csrf_token }}";
         const TRANSLATOR_PUBLIC_URL = "{{ translator_public_url|escapejs }}";
+        const READER_CONCURRENCY = {{ reader_concurrency|default:2 }};
         const CHAPTER_META = {
             historyId: {{ chapter.id }},
             sourceUrl: "{{ chapter.source_url|escapejs }}",
@@ -1133,8 +1134,8 @@
         }
 
         async function runChapterPipeline(token) {
-            // Concurrency = 2 keeps memory comfortably under 2GB on Vercel container instances
-            const CONCURRENCY = 2;
+            // Vercel: 2 concurrent requests (2GB safety); Local / VPS: 4 concurrent requests
+            const CONCURRENCY = READER_CONCURRENCY;
 
             // Step 0: Hydrate any pages already cached in browser IndexedDB instantaneously
             const uncachedPages = [];
