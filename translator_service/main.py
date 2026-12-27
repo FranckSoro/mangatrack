@@ -228,6 +228,7 @@ def _process_page_bytes(
 
 @app.get("/")
 @app.get("/health")
+@app.get("/worker/health")
 def health():
     from .lama_inpainter import DEFAULT_MODEL_PATH
     lama_ready = DEFAULT_MODEL_PATH.exists()

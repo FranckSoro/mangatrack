@@ -1,4 +1,4 @@
-translator_service/
+translator_service/models/
 .env
 .env.*
 src/config/.env

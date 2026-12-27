@@ -1,0 +1,36 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "web": {
+      "root": ".",
+      "framework": "django",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "translator",
+          "format": "url",
+          "env": "TRANSLATOR_SERVICE_URL"
+        }
+      ]
+    },
+    "translator": {
+      "runtime": "container",
+      "root": "translator_service",
+      "entrypoint": "Dockerfile.vercel"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/worker/health",
+      "destination": {
+        "service": "translator"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
+  ]
+}

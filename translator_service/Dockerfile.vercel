@@ -12,15 +12,17 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . /app/translator_service
 
+ENV PYTHONPATH=/app
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+
 # Pre-download ONNX models into the container image for fast cold starts
 RUN mkdir -p /app/translator_service/models /tmp/rapidocr && \
     chmod -R 777 /app/translator_service/models /tmp/rapidocr && \
     python -c "from translator_service.bubble_detector import _ensure_detector_file; from translator_service.lama_inpainter import _ensure_model_file; from translator_service.ocr_engine import get_ocr_engine; _ensure_detector_file(); _ensure_model_file(); get_ocr_engine('en')"
 
 ENV HOME=/tmp
-ENV OMP_NUM_THREADS=1
-ENV OPENBLAS_NUM_THREADS=1
-ENV MKL_NUM_THREADS=1
 ENV PORT=80
 EXPOSE 80
 
