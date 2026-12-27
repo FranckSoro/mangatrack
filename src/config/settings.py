@@ -47,8 +47,8 @@ LOCAL_APPS = [
     'translator',
 ]
 
-if DEBUG:
-    # Add django_browser_reload only in DEBUG mode
+if DEBUG and not os.getenv('VERCEL'):
+    # Add django_browser_reload only in local dev (never on Vercel serverless where SSE times out at 300s)
     THIRD_PARTY_APPS += ["django_browser_reload"]
     
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -65,7 +65,7 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-if DEBUG:
+if DEBUG and not os.getenv('VERCEL'):
     MIDDLEWARE.insert(2, "django_browser_reload.middleware.BrowserReloadMiddleware")
 
 ROOT_URLCONF = 'config.urls'

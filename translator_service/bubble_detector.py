@@ -106,6 +106,10 @@ def get_bubble_detector_session():
                 providers = ["CPUExecutionProvider"]
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
             _session = ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
             logger.info("Comic bubble detector loaded with providers: %s", _session.get_providers())
             return _session

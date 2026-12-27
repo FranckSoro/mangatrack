@@ -981,7 +981,7 @@
             `;
         }
 
-        async function fetchTranslatedPageWithRetry(page, retries = 1) {
+        async function fetchTranslatedPageWithRetry(page, retries = 2) {
             let lastErr = null;
             for (let attempt = 0; attempt <= retries; attempt++) {
                 try {
@@ -1001,16 +1001,21 @@
                             skip_free_text: state.skipFreeText,
                         }),
                     });
-                    const data = await resp.json();
+                    let data = {};
+                    try {
+                        data = await resp.json();
+                    } catch (_) {
+                        throw new Error(`Le moteur redémarre (HTTP ${resp.status}).`);
+                    }
                     if (!resp.ok) {
-                        const errMsg = data.error || (data.detail && data.detail.message) || "Erreur moteur.";
+                        const errMsg = data.error || (data.detail && data.detail.message) || `Erreur moteur (HTTP ${resp.status}).`;
                         throw new Error(errMsg);
                     }
                     return data;
                 } catch (err) {
                     lastErr = err;
                     if (attempt < retries) {
-                        await new Promise((r) => setTimeout(r, 900));
+                        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
                     }
                 }
             }
@@ -1032,9 +1037,9 @@
                 return;
             }
 
-            // 2. Call translation service (with 1 automatic retry)
+            // 2. Call translation service (with 2 automatic retries on transient errors)
             try {
-                const data = await fetchTranslatedPageWithRetry(page, 1);
+                const data = await fetchTranslatedPageWithRetry(page, 2);
                 if (token !== state.sessionToken) return;
                 page.data = data;
                 page.status = "done";
@@ -1064,8 +1069,8 @@
         }
 
         async function runParallelQueue(token) {
-            // Concurrency = 3 leverages Vercel container autoscaling (~2.5-3x faster than sequential!)
-            const CONCURRENCY = 3;
+            // Concurrency = 2 balances fast throughput with low RAM usage on 2GB Vercel containers
+            const CONCURRENCY = 2;
             let cursor = 0;
 
             async function worker() {

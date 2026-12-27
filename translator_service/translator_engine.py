@@ -56,6 +56,7 @@ class ChapterContextStore:
             "expires_at": now + self.ttl_seconds,
             "history": [],     # List[(src, tgt)] last 12 exchanges
             "glossary": {},    # Dict[src_term_lower, tgt_term]
+            "detected_lang": None,
         }
         self._sessions[session_id] = sess
         while len(self._sessions) > self.max_sessions:
@@ -87,14 +88,51 @@ SUPPORTED_LANGUAGES = {
 }
 
 
-def detect_page_language(texts: List[str], hint: str = "auto") -> str:
-    """Detect the dominant source language of a manga page using Unicode script + langdetect."""
+def _is_likely_english_latin(texts: List[str]) -> bool:
+    """
+    Check if short/ALL-CAPS Latin bubbles (e.g. 'SPEAK.', 'VICTORY', 'OVERLORD DRAGON.')
+    are English using the 126k English frequency dictionary so langdetect never misclassifies
+    them as German ('de'), Somali ('so'), or French ('fr')!
+    """
+    words = [w.lower() for t in texts for w in re.findall(r"[A-Za-z]{2,}", t)]
+    if not words:
+        return False
+    # High-confidence English contractions / function words
+    en_markers = {
+        "the", "and", "you", "your", "that", "this", "with", "have", "what", "not",
+        "are", "was", "were", "will", "would", "could", "should", "from", "they",
+        "their", "there", "here", "speak", "victory", "stop", "wait", "kill", "die",
+        "run", "help", "why", "how", "who", "yes", "now", "overlord", "dragon", "heir",
+    }
+    if any(w in en_markers for w in words):
+        return True
+    if wordninja is not None:
+        wordcost = getattr(wordninja.DEFAULT_LANGUAGE_MODEL, "_wordcost", {})
+        hits = sum(1 for w in words if wordcost.get(w, 99.0) < 12.0)
+        if hits >= max(1, int(len(words) * 0.55)):
+            return True
+    return False
+
+
+def detect_page_language(
+    texts: List[str],
+    hint: str = "auto",
+    session_lang: Optional[str] = None,
+) -> str:
+    """
+    Detect the dominant source language of a manga page using:
+    1. Explicit user hint
+    2. Deterministic Unicode script detection (Hangul / Kana / CJK)
+    3. English frequency dictionary (prevents langdetect misclassifying 'SPEAK.'/'VICTORY' as de/so/fr!)
+    4. Chapter-level language memory (keeps short 1-word pages consistent with the rest of the chapter)
+    5. langdetect ONLY on sufficiently long text (>= 45 chars) within supported languages; else 'auto'.
+    """
     if hint and hint != "auto":
         return hint
 
     combined = " ".join(t.strip() for t in texts if t.strip())
     if not combined:
-        return "en"
+        return session_lang or "en"
 
     # Fast, reliable Unicode script detection for CJK / Hangul
     hangul = len(re.findall(r"[\uac00-\ud7af\u1100-\u11ff]", combined))
@@ -109,13 +147,27 @@ def detect_page_language(texts: List[str], hint: str = "auto") -> str:
     if cjk >= 4 and kana == 0 and hangul == 0 and cjk > latin:
         return "zh-CN"
 
-    try:
-        lang = detect(combined)
-        if lang.startswith("zh"):
-            return "zh-CN"
-        return lang
-    except LangDetectException:
+    # For Latin-script pages, check English dictionary FIRST (langdetect fails on ALL-CAPS & short bubbles!)
+    if _is_likely_english_latin(texts):
         return "en"
+
+    # If the chapter already established a Latin language (e.g. 'en'), reuse it for short 1-word pages
+    if session_lang and session_lang in ("en", "es", "de", "it", "pt", "fr") and len(combined) < 55:
+        return session_lang
+
+    # Only trust langdetect on long text (>= 45 chars) and valid supported languages;
+    # otherwise return 'auto' so Google Translate's own detector handles it (never sl=so / sl=de!).
+    if len(combined) >= 45:
+        try:
+            lang = detect(combined.lower())
+            if lang.startswith("zh"):
+                return "zh-CN"
+            if lang in SUPPORTED_LANGUAGES:
+                return lang
+        except LangDetectException:
+            pass
+
+    return session_lang or "auto"
 
 
 _CONTRACTIONS_REPAIR = {
@@ -505,7 +557,15 @@ def translate_bubbles(
     if not raw_texts:
         return (source_lang if source_lang != "auto" else "en"), []
 
-    detected_lang = detect_page_language(raw_texts, hint=source_lang)
+    sess = chapter_context.get_session(chapter_session_id)
+    prev_history = sess["history"] if sess else []
+    session_lang = sess.get("detected_lang") if sess else None
+
+    detected_lang = detect_page_language(raw_texts, hint=source_lang, session_lang=session_lang)
+    if sess is not None and detected_lang and detected_lang != "auto":
+        # Lock chapter language when we have solid multi-word evidence
+        if not sess.get("detected_lang") or sum(len(t) for t in raw_texts) >= 25:
+            sess["detected_lang"] = detected_lang
 
     shouting_flags = [
         ("!" in t and len(t) <= 32)
@@ -513,11 +573,14 @@ def translate_bubbles(
     ]
     normalized = [normalize_manga_text(t, detected_lang) for t in raw_texts]
 
-    if detected_lang.split("-")[0] == target_lang.split("-")[0]:
+    # Only skip translation if source language was explicitly chosen or detected with high confidence
+    # on a substantial text (never skip a short 1-word bubble like "SPEAK."!)
+    if (
+        detected_lang != "auto"
+        and detected_lang.split("-")[0] == target_lang.split("-")[0]
+        and (source_lang != "auto" or sum(len(t) for t in raw_texts) >= 45)
+    ):
         return detected_lang, normalized
-
-    sess = chapter_context.get_session(chapter_session_id)
-    prev_history = sess["history"] if sess else []
 
     backend = os.getenv("TRANSLATOR_BACKEND", "free_google").lower().strip()
     translated: List[str]
@@ -540,9 +603,29 @@ def translate_bubbles(
         logger.warning("Primary backend '%s' failed (%s); falling back to free_google.", backend, exc)
         translated = _translate_via_free_google(normalized, detected_lang, target_lang)
 
+    # Safety retry: if a short/ALL-CAPS English word (e.g. "SPEAK.", "VICTORY") came back
+    # untranslated verbatim from batch MT, retry it individually in lowercase with explicit sl=en!
+    if target_lang.split("-")[0] != "en":
+        retry_indices = []
+        retry_queries = []
+        for idx, (src_t, tr_t) in enumerate(zip(normalized, translated)):
+            s_alpha = re.sub(r"[^A-Za-z]", "", src_t).lower()
+            t_alpha = re.sub(r"[^A-Za-z]", "", tr_t).lower()
+            if len(s_alpha) >= 3 and s_alpha == t_alpha and _is_likely_english_latin([src_t]):
+                retry_indices.append(idx)
+                retry_queries.append(src_t.lower())
+        if retry_queries:
+            try:
+                retried = _translate_via_google_t_batch(retry_queries, "en", target_lang)
+                for idx, new_tr in zip(retry_indices, retried):
+                    if new_tr and new_tr.strip():
+                        translated[idx] = new_tr.strip()
+            except Exception:
+                pass
+
     final_texts = [
         postprocess_translation(tr, target_lang, shout)
         for tr, shout in zip(translated, shouting_flags)
     ]
     chapter_context.record_translations(chapter_session_id, normalized, final_texts)
-    return detected_lang, final_texts
+    return (detected_lang if detected_lang != "auto" else "en"), final_texts

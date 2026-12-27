@@ -7,9 +7,11 @@ MangaTrack Open-Source Manga/Webtoon Translation Microservice (FastAPI).
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import logging
 import os
+import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -41,13 +43,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Preload ONNX models in background at startup so pages 1-3 never suffer cold-start timeouts."""
+    """Preload lightweight ONNX models (RT-DETR + OCR); keep LaMa lazy to stay comfortably under 2GB RAM."""
     def _warmup():
         try:
             get_bubble_detector_session()
             get_ocr_engine("en")
-            get_lama_session()
-            logger.info("All ONNX models preloaded and ready.")
+            logger.info("Core ONNX models preloaded (LaMa loads lazily on complex artwork).")
         except Exception as exc:
             logger.warning("Model warmup skipped: %s", exc)
 
@@ -96,7 +97,9 @@ class EphemeralPageCache:
             self._store.popitem(last=False)
 
 
-page_cache = EphemeralPageCache(max_items=15, ttl_seconds=600)
+page_cache = EphemeralPageCache(max_items=6, ttl_seconds=300)
+# Serialize heavy ONNX/image processing per container instance so tall webtoon strips never OOM (SIGKILL 137)
+_INFERENCE_SEMAPHORE = threading.Semaphore(1)
 
 
 class ExtractRequest(BaseModel):
@@ -129,86 +132,91 @@ def _process_page_bytes(
     if cached is not None:
         return cached
 
-    img_rgb, was_resized = decode_image_bytes(raw_bytes)
-    img_h, img_w = img_rgb.shape[:2]
+    with _INFERENCE_SEMAPHORE:
+        img_rgb, was_resized = decode_image_bytes(raw_bytes)
+        img_h, img_w = img_rgb.shape[:2]
 
-    # 1. Dedicated manga/webtoon bubble + free-text detector (RT-DETR ONNX)
-    comic_regions = detect_comic_regions(img_rgb)
+        # 1. Dedicated manga/webtoon bubble + free-text detector (RT-DETR ONNX)
+        comic_regions = detect_comic_regions(img_rgb)
 
-    # 2. Native-resolution OCR directly on RT-DETR bubble crops + empty dark-panel narration fallback
-    if comic_regions is not None:
-        ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang)
-    else:
-        ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang)
+        # 2. Native-resolution OCR directly on RT-DETR bubble crops + empty dark-panel narration fallback
+        if comic_regions is not None:
+            ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang)
+        else:
+            ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang)
 
-    # 3. Group OCR lines into comic bubbles guided by RT-DETR regions
-    raw_bubbles = group_lines_into_bubbles(img_rgb, ocr_lines, comic_regions=comic_regions)
+        # 3. Group OCR lines into comic bubbles guided by RT-DETR regions
+        raw_bubbles = group_lines_into_bubbles(img_rgb, ocr_lines, comic_regions=comic_regions)
 
-    # 4. Smart quality filtering (skip credit banners, title logos, studio credits, stray noise)
-    bubbles, skipped_reason = filter_bubbles_for_quality(
-        raw_bubbles,
-        img_w=img_w,
-        img_h=img_h,
-        source_lang_hint=source_lang,
-        chapter_title=chapter_title,
-        skip_free_text=skip_free_text,
-    )
-
-    detected_lang = source_lang if source_lang != "auto" else "en"
-    if bubbles:
-        raw_texts = [b.original_text for b in bubbles]
-        detected_lang, translated_texts = translate_bubbles(
-            raw_texts,
-            source_lang=source_lang,
-            target_lang=target_lang,
-            chapter_session_id=chapter_session_id,
+        # 4. Smart quality filtering (skip credit banners, title logos, studio credits, stray noise)
+        bubbles, skipped_reason = filter_bubbles_for_quality(
+            raw_bubbles,
+            img_w=img_w,
+            img_h=img_h,
+            source_lang_hint=source_lang,
             chapter_title=chapter_title,
-        )
-        for bubble, tr_text in zip(bubbles, translated_texts):
-            bubble.translated_text = tr_text
-
-    # 5. Clean bubbles (solid fill on white bubbles, LaMa-ONNX on artwork/dark horror bubbles)
-    cleaned_rgb = clean_bubbles_inpaint(img_rgb, bubbles)
-
-    # 6. Render translated text DIRECTLY into the real bubble shape (oval/diamond wrap, TTF fonts, glow)
-    typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles) if bubbles else cleaned_rgb
-
-    serialized_bubbles: List[Dict[str, Any]] = []
-    for b in bubbles:
-        serialized_bubbles.append(
-            {
-                "id": b.id,
-                "x": b.x,
-                "y": b.y,
-                "w": b.w,
-                "h": b.h,
-                # Percentage coordinates for crisp responsive HTML/CSS bubble overlay
-                "x_pct": round((b.x / img_w) * 100, 3),
-                "y_pct": round((b.y / img_h) * 100, 3),
-                "w_pct": round((b.w / img_w) * 100, 3),
-                "h_pct": round((b.h / img_h) * 100, 3),
-                "original_text": b.original_text,
-                "translated_text": b.translated_text or b.original_text,
-                "text_color": b.text_color,
-                "bg_color": b.bg_color,
-                "stroke_color": b.stroke_color,
-                "is_complex_bg": b.is_complex_bg,
-                "bubble_kind": b.bubble_kind,
-                "is_bold": b.is_bold,
-                "font_weight": b.font_weight,
-                "is_uppercase": b.is_uppercase,
-                "is_italic": b.is_italic,
-                "is_shouting": b.is_shouting,
-                "is_vertical": b.is_vertical,
-                "align": b.align,
-                "avg_line_h_pct": round((b.avg_line_h / img_h) * 100, 4),
-                "font_scale": b.font_scale,
-            }
+            skip_free_text=skip_free_text,
         )
 
-    # Reuse original bytes directly (zero re-encoding cost!) whenever image wasn't resized
-    orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=86)
-    translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
+        detected_lang = source_lang if source_lang != "auto" else "en"
+        if bubbles:
+            raw_texts = [b.original_text for b in bubbles]
+            detected_lang, translated_texts = translate_bubbles(
+                raw_texts,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                chapter_session_id=chapter_session_id,
+                chapter_title=chapter_title,
+            )
+            for bubble, tr_text in zip(bubbles, translated_texts):
+                bubble.translated_text = tr_text
+
+        # 5. Clean bubbles (solid fill on white bubbles, LaMa-ONNX on artwork/dark horror bubbles)
+        cleaned_rgb = clean_bubbles_inpaint(img_rgb, bubbles) if bubbles else img_rgb
+
+        # 6. Render translated text DIRECTLY into the real bubble shape (oval/diamond wrap, TTF fonts, glow)
+        typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles) if bubbles else cleaned_rgb
+
+        serialized_bubbles: List[Dict[str, Any]] = []
+        for b in bubbles:
+            serialized_bubbles.append(
+                {
+                    "id": b.id,
+                    "x": b.x,
+                    "y": b.y,
+                    "w": b.w,
+                    "h": b.h,
+                    # Percentage coordinates for crisp responsive HTML/CSS bubble overlay
+                    "x_pct": round((b.x / img_w) * 100, 3),
+                    "y_pct": round((b.y / img_h) * 100, 3),
+                    "w_pct": round((b.w / img_w) * 100, 3),
+                    "h_pct": round((b.h / img_h) * 100, 3),
+                    "original_text": b.original_text,
+                    "translated_text": b.translated_text or b.original_text,
+                    "text_color": b.text_color,
+                    "bg_color": b.bg_color,
+                    "stroke_color": b.stroke_color,
+                    "is_complex_bg": b.is_complex_bg,
+                    "bubble_kind": b.bubble_kind,
+                    "is_bold": b.is_bold,
+                    "font_weight": b.font_weight,
+                    "is_uppercase": b.is_uppercase,
+                    "is_italic": b.is_italic,
+                    "is_shouting": b.is_shouting,
+                    "is_vertical": b.is_vertical,
+                    "align": b.align,
+                    "avg_line_h_pct": round((b.avg_line_h / img_h) * 100, 4),
+                    "font_scale": b.font_scale,
+                }
+            )
+
+        # Reuse original bytes directly (zero re-encoding cost!) whenever image wasn't resized
+        orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=86)
+        translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
+
+        del img_rgb, cleaned_rgb, typeset_rgb
+        if img_h > 5000:
+            gc.collect()
 
     payload = {
         "width": img_w,

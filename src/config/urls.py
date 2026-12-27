@@ -9,8 +9,11 @@ urlpatterns = [
     path('', include('tracker.urls')),
 ]
 
-if settings.DEBUG:
+import os
+
+if settings.DEBUG and not os.getenv('VERCEL'):
     urlpatterns += [
         path("__reload__/", include("django_browser_reload.urls")),
     ]
+if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

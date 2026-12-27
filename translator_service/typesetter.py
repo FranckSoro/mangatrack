@@ -414,15 +414,17 @@ def render_translated_bubbles_onto_image(
     bubbles: List[TextBubble],
 ) -> np.ndarray:
     """
-    Render all translated bubbles directly onto the cleaned manga/webtoon page at native resolution.
-    Returns a crisp RGB NumPy array with zero HTML rectangle artifacts!
+    Render all translated bubbles directly onto the cleaned manga/webtoon page at native resolution
+    using local-crop glow compositing (memory-safe even on 16,000px webtoon strips!).
     """
     if not bubbles:
         return cleaned_rgb.copy()
 
-    base_img = Image.fromarray(cleaned_rgb).convert("RGBA")
+    base_img = Image.fromarray(cleaned_rgb)
+    if base_img.mode != "RGB":
+        base_img = base_img.convert("RGB")
     img_w, img_h = base_img.size
-    draw_measure = ImageDraw.Draw(base_img)
+    draw = ImageDraw.Draw(base_img)
 
     for bubble in bubbles:
         raw_tr = (bubble.translated_text or bubble.original_text or "").strip()
@@ -440,7 +442,7 @@ def render_translated_bubbles_onto_image(
             oval_shape = False
 
         font, lines, line_step, start_y = _fit_bubble_layout(
-            draw_measure,
+            draw,
             display_text,
             font_path,
             bubble.w,
@@ -464,29 +466,21 @@ def render_translated_bubbles_onto_image(
                 stroke_rgb = None
         has_colored_glow = bool(stroke_rgb and _is_saturated_color(stroke_rgb))
 
-        # If the original bubble had a vivid colored outer glow (e.g. blood-red horror glow around white text!),
-        # render a soft authentic glow layer before drawing the razor-sharp text on top!
-        glow_layer = Image.new("RGBA", (img_w, img_h), (0, 0, 0, 0)) if has_colored_glow else None
-        glow_draw = ImageDraw.Draw(glow_layer) if glow_layer is not None else None
-        text_layer = Image.new("RGBA", (img_w, img_h), (0, 0, 0, 0))
-        text_draw = ImageDraw.Draw(text_layer)
-
         bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
         text_lum = 0.299 * text_rgb[0] + 0.587 * text_rgb[1] + 0.114 * text_rgb[2]
         stroke_w = 0
         if has_colored_glow and stroke_rgb:
-            # Subtle colored rim right around the glyph + soft wide Gaussian halo underneath
             stroke_w = max(1, min(2, int(font.size * 0.05)))
         elif bubble.is_complex_bg and stroke_rgb:
-            # On dark bubbles with bright white text, keep contrast stroke sleek (1-2px), not chunky!
             if bg_lum < 70 and text_lum > 180:
                 stroke_w = max(1, min(2, int(font.size * 0.05)))
             else:
                 stroke_w = max(2, min(3, int(font.size * 0.09)))
 
+        placed: List[Tuple[int, int, int, int, str]] = []
         span_h = max(1, avail_y2 - avail_y1)
         for idx, line in enumerate(lines):
-            lw, lh = _measure_text(text_draw, line, font)
+            lw, lh = _measure_text(draw, line, font)
             ly = start_y + idx * line_step
 
             if bubble.align == "left":
@@ -505,32 +499,47 @@ def render_translated_bubbles_onto_image(
 
             lx = max(2, min(img_w - lw - 2, lx))
             ly = max(2, min(img_h - lh - 2, ly))
+            placed.append((lx, ly, lw, lh, line))
 
-            if glow_draw is not None and stroke_rgb is not None:
+        # Local-crop colored outer glow (uses < 1 MB instead of 58 MB full-strip RGBA!)
+        if has_colored_glow and stroke_rgb is not None and placed:
+            pad = max(18, int(font.size * 0.6))
+            gx1 = max(0, min(p[0] for p in placed) - pad)
+            gy1 = max(0, min(p[1] for p in placed) - pad)
+            gx2 = min(img_w, max(p[0] + p[2] for p in placed) + pad)
+            gy2 = min(img_h, max(p[1] + p[3] for p in placed) + pad)
+            gw, gh = max(1, gx2 - gx1), max(1, gy2 - gy1)
+
+            glow_crop = Image.new("RGBA", (gw, gh), (0, 0, 0, 0))
+            glow_draw = ImageDraw.Draw(glow_crop)
+            glow_sw = max(4, int(font.size * 0.14))
+            for lx, ly, _, _, line in placed:
                 glow_draw.text(
-                    (lx, ly),
+                    (lx - gx1, ly - gy1),
                     line,
                     font=font,
                     fill=(*stroke_rgb, 255),
-                    stroke_width=max(4, int(font.size * 0.14)),
+                    stroke_width=glow_sw,
                     stroke_fill=(*stroke_rgb, 255),
                 )
+            wide_glow = glow_crop.filter(ImageFilter.GaussianBlur(radius=max(3.0, font.size * 0.10)))
+            tight_glow = glow_crop.filter(ImageFilter.GaussianBlur(radius=1.5))
 
-            text_draw.text(
+            patch_rgba = base_img.crop((gx1, gy1, gx2, gy2)).convert("RGBA")
+            patch_rgba = Image.alpha_composite(patch_rgba, wide_glow)
+            patch_rgba = Image.alpha_composite(patch_rgba, tight_glow)
+            base_img.paste(patch_rgba.convert("RGB"), (gx1, gy1))
+            draw = ImageDraw.Draw(base_img)
+
+        # Crisp razor-sharp text directly on base_img (zero full-strip RGBA layer copies!)
+        for lx, ly, _, _, line in placed:
+            draw.text(
                 (lx, ly),
                 line,
                 font=font,
-                fill=(*text_rgb, 255),
+                fill=text_rgb,
                 stroke_width=stroke_w,
-                stroke_fill=(*stroke_rgb, 255) if (stroke_w > 0 and stroke_rgb) else None,
+                stroke_fill=stroke_rgb if (stroke_w > 0 and stroke_rgb) else None,
             )
 
-        if glow_layer is not None:
-            wide_glow = glow_layer.filter(ImageFilter.GaussianBlur(radius=max(3.0, font.size * 0.10)))
-            tight_glow = glow_layer.filter(ImageFilter.GaussianBlur(radius=1.5))
-            base_img = Image.alpha_composite(base_img, wide_glow)
-            base_img = Image.alpha_composite(base_img, tight_glow)
-
-        base_img = Image.alpha_composite(base_img, text_layer)
-
-    return np.array(base_img.convert("RGB"))
+    return np.array(base_img)

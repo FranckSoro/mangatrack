@@ -404,7 +404,13 @@ def api_translate_page(request):
         msg = detail.get('message') if isinstance(detail, dict) else str(detail or 'Erreur de traduction.')
         return JsonResponse({'error': msg}, status=resp.status_code)
 
-    return JsonResponse(resp.json())
+    try:
+        return JsonResponse(resp.json())
+    except ValueError:
+        return JsonResponse(
+            {'error': 'Réponse invalide du moteur de traduction (redémarrage en cours, réessayez).'},
+            status=502,
+        )
 
 
 @login_required

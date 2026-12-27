@@ -741,26 +741,43 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
     for bubble in bubbles:
         bg_rgb = tuple(int(bubble.bg_color[i : i + 2], 16) for i in (1, 3, 5))
         if not bubble.is_complex_bg:
-            # Crisp solid fill over each detected line polygon (zero blurry smudges!)
+            # Crisp solid fill on tight local bounding box (avoids allocating 14MB full-strip masks per line!)
             for line in bubble.lines:
                 pts = np.array(line.polygon, dtype=np.int32)
-                poly_mask = np.zeros((img_h, img_w), dtype=np.uint8)
-                cv2.fillPoly(poly_mask, [pts], 255)
+                pad = 8
+                lx1 = max(0, int(np.min(pts[:, 0])) - pad)
+                ly1 = max(0, int(np.min(pts[:, 1])) - pad)
+                lx2 = min(img_w, int(np.max(pts[:, 0])) + pad + 1)
+                ly2 = min(img_h, int(np.max(pts[:, 1])) + pad + 1)
+                if lx2 <= lx1 or ly2 <= ly1:
+                    continue
+                local_pts = pts - np.array([lx1, ly1], dtype=np.int32)
+                poly_mask = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
+                cv2.fillPoly(poly_mask, [local_pts], 255)
                 kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
                 local_mask = cv2.dilate(poly_mask, kernel, iterations=1)
-                result[local_mask > 0] = bg_rgb
+                roi = result[ly1:ly2, lx1:lx2]
+                roi[local_mask > 0] = bg_rgb
         else:
-            # Tight mask over the exact OCR text-line polygons so LaMa cleanly erases all original letters.
+            # Tight mask on local bbox so LaMa cleanly erases all original letters with minimal RAM.
             for line in bubble.lines:
                 pts = np.array(line.polygon, dtype=np.int32)
-                poly_mask = np.zeros((img_h, img_w), dtype=np.uint8)
-                cv2.fillPoly(poly_mask, [pts], 255)
                 pad_px = max(9, min(17, int(line.h * 0.20)))
                 if pad_px % 2 == 0:
                     pad_px += 1
+                margin = pad_px + 2
+                lx1 = max(0, int(np.min(pts[:, 0])) - margin)
+                ly1 = max(0, int(np.min(pts[:, 1])) - margin)
+                lx2 = min(img_w, int(np.max(pts[:, 0])) + margin + 1)
+                ly2 = min(img_h, int(np.max(pts[:, 1])) + margin + 1)
+                if lx2 <= lx1 or ly2 <= ly1:
+                    continue
+                local_pts = pts - np.array([lx1, ly1], dtype=np.int32)
+                poly_mask = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
+                cv2.fillPoly(poly_mask, [local_pts], 255)
                 kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad_px, pad_px))
                 local_mask = cv2.dilate(poly_mask, kernel, iterations=1)
-                complex_mask = cv2.bitwise_or(complex_mask, local_mask)
+                complex_mask[ly1:ly2, lx1:lx2] = cv2.bitwise_or(complex_mask[ly1:ly2, lx1:lx2], local_mask)
 
             # For textured/dark speech bubbles (e.g. horror bubbles with glowing red/white font),
             # if OCR missed a stylized line inside the confirmed RT-DETR text_bubble box (like "YET???"),

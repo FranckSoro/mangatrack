@@ -82,6 +82,11 @@ def get_lama_session():
 
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            # Prevent ONNX Runtime CPU memory arena from hoarding ~450MB buffers forever on 2GB containers
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
             _session = ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
             logger.info("LaMa-ONNX loaded with providers: %s", _session.get_providers())
             return _session
