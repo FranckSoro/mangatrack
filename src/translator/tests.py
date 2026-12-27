@@ -238,3 +238,69 @@ class TranslatorAppTests(TestCase):
         other = User.objects.create_user(username='other_reader', password='StrongPassword123!')
         self.client.force_login(other)
         self.assertEqual(self.client.get(payload['reader_url']).status_code, 404)
+
+    @patch('translator.views.httpx.Client')
+    def test_three_pass_chapter_endpoints_proxy_correctly(self, mock_client_cls):
+        mock_client = mock_client_cls.return_value.__enter__.return_value
+
+        # Pass 1: scan-page
+        scan_resp = MagicMock()
+        scan_resp.status_code = 200
+        scan_resp.json.return_value = {
+            'width': 800,
+            'height': 1600,
+            'bubbles_count': 1,
+            'bubbles': [{'id': 0, 'original_text': 'SPEAK.'}],
+        }
+        mock_client.post.return_value = scan_resp
+        r1 = self.client.post(
+            reverse('translator:api_scan_page'),
+            data=json.dumps({'image_url': 'https://example.com/p1.jpg', 'source_lang': 'en'}),
+            content_type='application/json',
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()['bubbles_count'], 1)
+
+        # Pass 2: translate-chapter (1 single request for the entire chapter)
+        tr_resp = MagicMock()
+        tr_resp.status_code = 200
+        tr_resp.json.return_value = {
+            'detected_lang': 'en',
+            'target_lang': 'fr',
+            'engine': 'groq',
+            'translations': ['Parle.'],
+        }
+        mock_client.post.return_value = tr_resp
+        r2 = self.client.post(
+            reverse('translator:api_translate_chapter'),
+            data=json.dumps({'texts': ['SPEAK.'], 'source_lang': 'auto', 'target_lang': 'fr'}),
+            content_type='application/json',
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()['translations'], ['Parle.'])
+
+        # Pass 3: render-page
+        rnd_resp = MagicMock()
+        rnd_resp.status_code = 200
+        rnd_resp.json.return_value = {
+            'width': 800,
+            'height': 1600,
+            'bubbles_count': 1,
+            'rendered_on_image': True,
+            'bubbles': [],
+            'original_image': 'data:image/jpeg;base64,AAA',
+            'translated_image': 'data:image/jpeg;base64,BBB',
+        }
+        mock_client.post.return_value = rnd_resp
+        r3 = self.client.post(
+            reverse('translator:api_render_page'),
+            data=json.dumps({
+                'image_url': 'https://example.com/p1.jpg',
+                'target_lang': 'fr',
+                'detected_lang': 'en',
+                'bubbles': [{'id': 0, 'original_text': 'SPEAK.', 'translated_text': 'Parle.'}],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(r3.status_code, 200)
+        self.assertTrue(r3.json()['rendered_on_image'])

@@ -445,12 +445,19 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
         )
     }
 
-    with httpx.Client(timeout=20.0, headers=headers) as client:
-        # Attempt 1: Full-page contextual paragraph batch (keeps entire scene dialogue coherent!)
-        if 2 <= len(texts) <= 22:
-            clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in texts]
-            joined = "\n\n".join(clean_inputs)
-            if len(joined) <= 4200:
+    with httpx.Client(timeout=25.0, headers=headers) as client:
+        # Attempt 1: Contextual paragraph batching in chunks of up to 20 bubbles
+        # (keeps scene dialogues coherent even on full 100-bubble chapter fallbacks!)
+        if len(texts) >= 2:
+            all_ctx_parts: List[str] = []
+            ctx_ok = True
+            for i in range(0, len(texts), 20):
+                chunk = texts[i : i + 20]
+                clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in chunk]
+                joined = "\n\n".join(clean_inputs)
+                if len(joined) > 4200:
+                    ctx_ok = False
+                    break
                 try:
                     resp = client.post(
                         "https://translate.googleapis.com/translate_a/t",
@@ -466,10 +473,17 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
                     elif isinstance(data, str):
                         raw_out = data
                     parts = [p.strip() for p in re.split(r"\n\s*\n", raw_out.strip()) if p.strip()]
-                    if len(parts) == len(texts):
-                        return parts
+                    if len(parts) == len(chunk):
+                        all_ctx_parts.extend(parts)
+                    else:
+                        ctx_ok = False
+                        break
                 except Exception as exc:
                     logger.debug("Contextual paragraph batch fallback: %s", exc)
+                    ctx_ok = False
+                    break
+            if ctx_ok and len(all_ctx_parts) == len(texts):
+                return all_ctx_parts
 
         # Fallback: exact 1-to-1 multi-q batch
         results: List[str] = []
@@ -547,6 +561,73 @@ def _translate_via_free_google(texts: List[str], source_lang: str, target_lang: 
 _GROQ_COOLDOWN_UNTIL: Dict[str, float] = {}
 
 
+def _clean_llm_string(val: str) -> str:
+    return (
+        str(val)
+        .replace("\u202f", "\u00a0")  # Narrow NBSP -> standard NBSP (supported by ComicNeue TTF!)
+        .replace("\u2011", "-")       # Non-breaking hyphen -> ASCII hyphen
+        .replace("\u2019", "'")       # Curly apostrophe -> clean comic apostrophe
+        .strip()
+    )
+
+
+def _parse_groq_translations(
+    parsed: object,
+    expected_count: int,
+    source_texts: List[str],
+    source_lang: str,
+    target_lang: str,
+) -> Optional[List[str]]:
+    """
+    Parse either keyed-ID JSON ({"translations": {"1": "...", "2": "..."}})
+    or ordered list JSON ({"translations": ["...", "..."]}).
+    Keyed-ID format guarantees exact 1-to-1 alignment across 100+ bubbles in a full chapter;
+    if 1-2 keys out of a large chapter are ever missing, patch ONLY those missing items via
+    free Google Translate rather than discarding 98+ high-quality LLM translations!
+    """
+    if not isinstance(parsed, dict):
+        return None
+    raw = parsed.get("translations")
+
+    # Format 1: Keyed dictionary {"1": "...", "2": "..."} (preferred for chapter-wide alignment)
+    if isinstance(raw, dict):
+        out: List[Optional[str]] = [None] * expected_count
+        matched = 0
+        for idx in range(expected_count):
+            key = str(idx + 1)
+            val = raw.get(key)
+            if val is None and (idx + 1) in raw:
+                val = raw.get(idx + 1)
+            if val is not None:
+                cleaned = _clean_llm_string(val)
+                if cleaned:
+                    out[idx] = cleaned
+                    matched += 1
+
+        if matched == expected_count:
+            return [x for x in out if x is not None]
+
+        # Allow tiny partial recovery (<= 10% missing, min >= 80% valid) using free Google fallback
+        if expected_count >= 10 and matched >= max(1, int(expected_count * 0.85)):
+            missing_idx = [i for i, v in enumerate(out) if not v]
+            missing_src = [source_texts[i] for i in missing_idx]
+            try:
+                patched = _translate_via_free_google(missing_src, source_lang, target_lang)
+                for i, p in zip(missing_idx, patched):
+                    out[i] = _clean_llm_string(p) or source_texts[i]
+                return [x or source_texts[i] for i, x in enumerate(out)]
+            except Exception:
+                return None
+        return None
+
+    # Format 2: Ordered array ["...", "..."]
+    if isinstance(raw, list) and len(raw) == expected_count:
+        cleaned = [_clean_llm_string(r) for r in raw]
+        if all(cleaned):
+            return cleaned
+    return None
+
+
 def _translate_via_groq(
     texts: List[str],
     source_lang: str,
@@ -555,11 +636,13 @@ def _translate_via_groq(
     series_synopsis: Optional[str] = None,
     series_genres: Optional[str] = None,
     history: Optional[List[Tuple[str, str]]] = None,
+    full_chapter_mode: bool = False,
 ) -> Optional[List[str]]:
     """
     Contextual scantrad-grade LLM translation via Groq Free Tier with automatic multi-model cascade:
-      1. llama-3.3-70b-versatile (top literary/comic nuance)
-      2. llama-3.1-8b-instant    (separate 14,400 RPD free quota)
+      1. openai/gpt-oss-120b  (top literary/comic nuance, 131k context)
+      2. qwen/qwen3.8-27b     (separate free quota, 131k context)
+    Supports both single-page calls and full-chapter single-request translation (Option A).
     Returns None whenever GROQ_API_KEY is absent, quota/rate-limit (429) is exhausted, or any error occurs,
     so the caller seamlessly falls back to free Google Translate with zero downtime.
     """
@@ -595,28 +678,44 @@ def _translate_via_groq(
         recent = "\n".join(f"- {s} => {t}" for s, t in history[-10:])
         history_block = (
             "\nBulles précédentes du chapitre (respecte exactement le même registre, "
-            "tutoiement/vouvoiement, genre des personnages et noms propres) :\n"
+            "niveau de politesse, genre des personnages et noms propres) :\n"
             f"{recent}\n"
         )
 
     numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
+    use_keyed = full_chapter_mode or len(texts) > 12
+    if use_keyed:
+        json_rule = (
+            f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": {{\"1\": \"...\", \"2\": \"...\", ...}}}} "
+            f"avec TOUTES les clés de \"1\" à \"{len(texts)}\", sans sauter ni fusionner aucun numéro."
+        )
+    else:
+        json_rule = (
+            f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": [...]}} "
+            f"avec EXACTEMENT {len(texts)} chaînes dans le même ordre."
+        )
+
+    scope_label = "du chapitre complet" if full_chapter_mode else "de la planche"
     system_prompt = (
-        f"Tu es un traducteur professionnel de scantrad manga/manhwa/webtoon vers le {target_name}. "
+        f"Tu es un traducteur professionnel de scantrad manga/manhwa/webtoon vers la langue cible : {target_name}. "
         "Règles impératives :\n"
-        "1. Traduis en français naturel, fluide et idiomatique de BD (jamais mot à mot), concis pour tenir dans une bulle.\n"
-        "2. Adapte le registre à la scène (vouvoiement noble/respectueux, tutoiement entre proches/rivaux, cris percutants).\n"
-        "3. Ne traduis JAMAIS les noms propres de personnages (ex. Baltern, Theo, Ferda) et garde la cohérence du chapitre.\n"
-        "4. Si deux bulles consécutives forment une phrase coupée, traduis-les ensemble mentalement pour un français naturel, "
-        "puis répartis la traduction sur les deux entrées correspondantes.\n"
-        "5. Si l'OCR a légèrement écorché un mot source, corrige-le grâce au contexte de l'histoire.\n"
-        f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": [...]}} avec EXACTEMENT {len(texts)} chaînes dans le même ordre."
+        f"1. Traduis chaque bulle en {target_name} naturel, fluide et idiomatique de BD (jamais mot à mot), concis pour tenir dans une bulle.\n"
+        "2. Adapte le registre à la scène et maintiens une cohérence parfaite sur tout le chapitre (politesse/tutoiement-vouvoiement, ton, genre des personnages, cris percutants).\n"
+        "3. Ne traduis JAMAIS les noms propres de personnages (ex. Baltern, Theo, Ferda) et traduis les termes récurrents de l'univers de façon identique du début à la fin.\n"
+        "4. Si deux bulles consécutives forment une phrase coupée, traduis-les ensemble mentalement pour une phrase naturelle, "
+        "puis répartis la traduction sur les deux numéros correspondants.\n"
+        "5. Si l'OCR a légèrement écorché un mot source, corrige-le grâce au contexte global de l'histoire.\n"
+        f"{json_rule}"
     )
-    user_prompt = f"{meta_block}{history_block}\nBulles de la planche ({source_lang}) :\n{numbered}"
+    user_prompt = f"{meta_block}{history_block}\nBulles {scope_label} ({source_lang}) :\n{numbered}"
 
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+
+    max_tokens = min(8192, max(1600, len(texts) * 58 + 900)) if use_keyed else 1400
+    http_timeout = 55.0 if use_keyed else 22.0
 
     now = time.time()
     for model_name in models:
@@ -626,7 +725,7 @@ def _translate_via_groq(
             payload = {
                 "model": model_name,
                 "temperature": 0.25,
-                "max_completion_tokens": 1400,
+                "max_completion_tokens": max_tokens,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": system_prompt},
@@ -635,7 +734,7 @@ def _translate_via_groq(
             }
             if "gpt-oss" in model_name:
                 payload["reasoning_effort"] = "low"
-            with httpx.Client(timeout=20.0, headers=headers) as client:
+            with httpx.Client(timeout=http_timeout, headers=headers) as client:
                 resp = client.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     json=payload,
@@ -660,24 +759,141 @@ def _translate_via_groq(
             # Strip optional <think>...</think> reasoning prefix if a reasoning model emits one
             content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
             parsed = json.loads(content)
-            results = parsed.get("translations")
-            if isinstance(results, list) and len(results) == len(texts):
-                cleaned = [
-                    str(r)
-                    .replace("\u202f", "\u00a0")  # Narrow NBSP -> standard NBSP (supported by ComicNeue TTF!)
-                    .replace("\u2011", "-")       # Non-breaking hyphen -> ASCII hyphen
-                    .replace("\u2019", "'")       # Curly apostrophe -> clean comic apostrophe
-                    .strip()
-                    for r in results
-                ]
-                if all(cleaned):
-                    return cleaned
-            logger.warning("Groq '%s' returned mismatched translation count (%s vs %s).", model_name, len(results) if isinstance(results, list) else type(results), len(texts))
+            results = _parse_groq_translations(parsed, len(texts), texts, source_lang, target_lang)
+            if results is not None:
+                return results
+            logger.warning("Groq '%s' returned mismatched translation payload for %d bubbles.", model_name, len(texts))
         except Exception as exc:
             logger.warning("Groq '%s' error (%s); trying next fallback.", model_name, exc)
             continue
 
     return None
+
+
+def translate_chapter_bubbles(
+    raw_texts: List[str],
+    source_lang: str = "auto",
+    target_lang: str = "fr",
+    chapter_session_id: Optional[str] = None,
+    chapter_title: Optional[str] = None,
+    series_synopsis: Optional[str] = None,
+    series_genres: Optional[str] = None,
+) -> Tuple[str, List[str], str]:
+    """
+    Translate ALL bubbles of an entire chapter in ONE contextual LLM request (Option A)
+    with automatic zero-downtime fallback to free Google Translate whenever Groq quota is exhausted.
+    For ultra-long chapters (> 130 bubbles), splits cleanly into chunks of 115 bubbles with sliding continuity.
+    Returns (detected_source_lang, translated_texts, engine_used).
+    """
+    if not raw_texts:
+        return (source_lang if source_lang != "auto" else "en"), [], "passthrough"
+
+    detected_lang = detect_page_language(raw_texts, hint=source_lang)
+    shouting_flags = [("!" in t and len(t) <= 32) for t in raw_texts]
+    normalized = [normalize_manga_text(t, detected_lang) for t in raw_texts]
+
+    if (
+        detected_lang != "auto"
+        and detected_lang.split("-")[0] == target_lang.split("-")[0]
+        and (source_lang != "auto" or sum(len(t) for t in raw_texts) >= 45)
+    ):
+        return detected_lang, normalized, "passthrough"
+
+    backend = os.getenv("TRANSLATOR_BACKEND", "auto").lower().strip()
+    groq_enabled = backend in ("auto", "groq", "free_google") and bool((os.getenv("GROQ_API_KEY") or "").strip())
+
+    # Up to 130 bubbles -> strictly 1 single Groq request for the whole chapter!
+    # Above 130 bubbles -> chunk at 115 so JSON output stays safely inside max_completion_tokens.
+    max_chunk = 130 if len(normalized) <= 130 else 115
+    translated_all: List[str] = []
+    used_groq_any = False
+    used_google_any = False
+    rolling_history: List[Tuple[str, str]] = []
+
+    for start in range(0, len(normalized), max_chunk):
+        chunk = normalized[start : start + max_chunk]
+        chunk_tr: Optional[List[str]] = None
+        chunk_llm = False
+
+        try:
+            if backend == "ollama":
+                chunk_tr = _translate_via_ollama(
+                    chunk,
+                    detected_lang,
+                    target_lang,
+                    chapter_title=chapter_title,
+                    history=rolling_history,
+                )
+                chunk_llm = True
+            elif backend == "libretranslate":
+                chunk_tr = _translate_via_libretranslate(chunk, detected_lang, target_lang)
+            else:
+                if groq_enabled:
+                    chunk_tr = _translate_via_groq(
+                        chunk,
+                        detected_lang,
+                        target_lang,
+                        chapter_title=chapter_title,
+                        series_synopsis=series_synopsis,
+                        series_genres=series_genres,
+                        history=rolling_history if rolling_history else None,
+                        full_chapter_mode=True,
+                    )
+                    if chunk_tr is not None:
+                        chunk_llm = True
+                        used_groq_any = True
+                if chunk_tr is None:
+                    chunk_tr = _translate_via_free_google(chunk, detected_lang, target_lang)
+                    used_google_any = True
+        except Exception as exc:
+            logger.warning("Chapter translation chunk failed (%s); falling back to free_google.", exc)
+            chunk_tr = _translate_via_free_google(chunk, detected_lang, target_lang)
+            used_google_any = True
+            chunk_llm = False
+
+        # Single-word English retry safeguard when Google Translate fallback was used
+        if not chunk_llm and target_lang.split("-")[0] != "en":
+            retry_indices = []
+            retry_queries = []
+            for idx, (src_t, tr_t) in enumerate(zip(chunk, chunk_tr)):
+                s_alpha = re.sub(r"[^A-Za-z]", "", src_t).lower()
+                t_alpha = re.sub(r"[^A-Za-z]", "", tr_t).lower()
+                if len(s_alpha) >= 3 and s_alpha == t_alpha and _is_likely_english_latin([src_t]):
+                    retry_indices.append(idx)
+                    retry_queries.append(src_t.lower())
+            if retry_queries:
+                try:
+                    retried = _translate_via_google_t_batch(retry_queries, "en", target_lang)
+                    for idx, new_tr in zip(retry_indices, retried):
+                        if new_tr and new_tr.strip():
+                            chunk_tr[idx] = new_tr.strip()
+                except Exception:
+                    pass
+
+        translated_all.extend(chunk_tr)
+        for s, t in zip(chunk[-10:], chunk_tr[-10:]):
+            if s.strip() and t.strip():
+                rolling_history.append((s.strip(), t.strip()))
+        rolling_history = rolling_history[-12:]
+
+    final_texts = [
+        postprocess_translation(tr, target_lang, shout)
+        for tr, shout in zip(translated_all, shouting_flags)
+    ]
+    chapter_context.record_translations(chapter_session_id, normalized, final_texts)
+
+    if backend == "ollama":
+        engine_used = "ollama"
+    elif backend == "libretranslate":
+        engine_used = "libretranslate"
+    elif used_groq_any and not used_google_any:
+        engine_used = "groq"
+    elif used_groq_any and used_google_any:
+        engine_used = "groq+google"
+    else:
+        engine_used = "google"
+
+    return (detected_lang if detected_lang != "auto" else "en"), final_texts, engine_used
 
 
 def translate_bubbles(

@@ -351,6 +351,111 @@ def api_record_upload_history(request):
     return JsonResponse({'history_id': entry.id})
 
 
+def _proxy_worker_json(worker_path: str, payload: dict, timeout_msg: str) -> JsonResponse:
+    """Proxy générique JSON vers le microservice de traduction (zéro stockage serveur)."""
+    try:
+        with httpx.Client(timeout=_worker_timeout()) as client:
+            resp = client.post(_worker_url(worker_path), json=payload)
+    except httpx.ConnectError:
+        return JsonResponse(
+            {'error': 'Moteur de traduction hors ligne.', 'worker_offline': True},
+            status=503,
+        )
+    except httpx.TimeoutException:
+        return JsonResponse({'error': timeout_msg}, status=504)
+    except httpx.HTTPError as exc:
+        return JsonResponse({'error': f'Erreur de communication avec le moteur : {exc}'}, status=502)
+
+    if resp.status_code >= 400:
+        detail = {}
+        try:
+            detail = resp.json().get('detail', {})
+        except Exception:
+            pass
+        msg = detail.get('message') if isinstance(detail, dict) else str(detail or 'Erreur de traduction.')
+        return JsonResponse({'error': msg}, status=resp.status_code)
+
+    try:
+        return JsonResponse(resp.json())
+    except ValueError:
+        return JsonResponse(
+            {'error': 'Réponse invalide du moteur de traduction (redémarrage en cours, réessayez).'},
+            status=502,
+        )
+
+
+@login_required
+@require_POST
+def api_scan_page(request):
+    """Passe 1 (Option A) : scan OCR + détection de bulles/styles d'une planche (JSON léger, zéro image)."""
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'JSON invalide.'}, status=400)
+
+    return _proxy_worker_json(
+        '/api/scan-page',
+        {
+            'image_url': payload.get('image_url', ''),
+            'referer': payload.get('referer'),
+            'source_lang': payload.get('source_lang', 'auto'),
+            'chapter_title': payload.get('chapter_title'),
+            'skip_free_text': bool(payload.get('skip_free_text', False)),
+        },
+        timeout_msg="Délai dépassé lors de l'analyse de cette planche.",
+    )
+
+
+@login_required
+@require_POST
+def api_translate_chapter(request):
+    """Passe 2 (Option A) : traduit toutes les bulles d'un chapitre en 1 seule requête Groq (repli auto Google)."""
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'JSON invalide.'}, status=400)
+
+    texts = payload.get('texts')
+    if not isinstance(texts, list):
+        return JsonResponse({'error': 'Liste de textes manquante.'}, status=400)
+
+    return _proxy_worker_json(
+        '/api/translate-chapter',
+        {
+            'texts': texts,
+            'source_lang': payload.get('source_lang', 'auto'),
+            'target_lang': payload.get('target_lang', 'fr'),
+            'chapter_title': payload.get('chapter_title'),
+            'chapter_session_id': payload.get('chapter_session_id'),
+            'series_synopsis': payload.get('series_synopsis'),
+            'series_genres': payload.get('series_genres'),
+        },
+        timeout_msg='Délai dépassé lors de la traduction du chapitre.',
+    )
+
+
+@login_required
+@require_POST
+def api_render_page(request):
+    """Passe 3 (Option A) : effacement et lettrage des bulles déjà traduites sur la planche."""
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'JSON invalide.'}, status=400)
+
+    return _proxy_worker_json(
+        '/api/render-page',
+        {
+            'image_url': payload.get('image_url', ''),
+            'referer': payload.get('referer'),
+            'target_lang': payload.get('target_lang', 'fr'),
+            'detected_lang': payload.get('detected_lang', 'en'),
+            'bubbles': payload.get('bubbles') or [],
+        },
+        timeout_msg='Délai dépassé lors du rendu de cette planche.',
+    )
+
+
 @login_required
 @require_POST
 def api_translate_page(request):

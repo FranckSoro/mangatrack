@@ -188,7 +188,7 @@
                         </span>
                         <span class="text-white/30">·</span>
                         <span id="top-translate-status" class="font-mono-num text-[10px] text-primary font-semibold whitespace-nowrap">
-                            Scan…
+                            Chargement…
                         </span>
                     </div>
                 </div>
@@ -244,8 +244,7 @@
             <div id="initial-loader" class="w-full py-24 flex flex-col items-center justify-center gap-4 text-center px-6">
                 <span class="loading loading-spinner loading-lg text-primary"></span>
                 <div class="space-y-1">
-                    <p class="font-display font-bold text-base text-white">Préparation du chapitre…</p>
-                    <p class="text-xs text-white/55">Extraction des planches et mise en file rapide (3 en parallèle).</p>
+                    <p class="font-display font-bold text-base text-white">Chargement du chapitre…</p>
                 </div>
             </div>
         </div>
@@ -540,6 +539,15 @@
         const INITIAL_EXTRACT = {{ cached_extract_json|safe }};
         const URLS = {
             extract: "{% url 'translator:api_extract' %}",
+            scanPage: TRANSLATOR_PUBLIC_URL
+                ? `${TRANSLATOR_PUBLIC_URL}/api/scan-page`
+                : "{% url 'translator:api_scan_page' %}",
+            translateChapter: TRANSLATOR_PUBLIC_URL
+                ? `${TRANSLATOR_PUBLIC_URL}/api/translate-chapter`
+                : "{% url 'translator:api_translate_chapter' %}",
+            renderPage: TRANSLATOR_PUBLIC_URL
+                ? `${TRANSLATOR_PUBLIC_URL}/api/render-page`
+                : "{% url 'translator:api_render_page' %}",
             translatePage: TRANSLATOR_PUBLIC_URL
                 ? `${TRANSLATOR_PUBLIC_URL}/api/translate-page`
                 : "{% url 'translator:api_translate_page' %}",
@@ -887,22 +895,20 @@
         }
 
         /* ==============================================================
-           PAGE RENDERING & PARALLEL TRANSLATION QUEUE (CONCURRENCY = 3)
+           PAGE RENDERING & FULL-CHAPTER 3-PASS TRANSLATION (OPTION A)
+           Pass 1: Scan pages -> Pass 2: 1 single chapter LLM request
+           (auto Google Translate fallback) -> Pass 3: Render pages
            ============================================================== */
         function updateTranslateStatus() {
             const total = state.pages.length;
             const el = document.getElementById("top-translate-status");
-            if (!total) {
-                el.textContent = "Scan…";
+            if (!total || state.completed < total) {
+                el.className = "font-mono-num text-[10px] text-white/60 font-semibold whitespace-nowrap";
+                el.textContent = "Chargement…";
                 return;
             }
-            if (state.completed >= total) {
-                el.className = "font-mono-num text-[10px] text-emerald-400 font-semibold whitespace-nowrap";
-                el.textContent = `${CHAPTER_META.targetLang.toUpperCase()} · ${total}/${total}`;
-            } else {
-                el.className = "font-mono-num text-[10px] text-primary font-semibold whitespace-nowrap";
-                el.textContent = `${state.completed}/${total} traduites`;
-            }
+            el.className = "font-mono-num text-[10px] text-emerald-400 font-semibold whitespace-nowrap";
+            el.textContent = CHAPTER_META.targetLang.toUpperCase();
         }
 
         function createPageSlot(page) {
@@ -913,10 +919,7 @@
             slot.innerHTML = `
                 <div id="page-body-${page.index}" class="w-full min-h-[280px] flex flex-col items-center justify-center gap-3 py-16 px-6 bg-[#111115] border-b border-white/5">
                     <span class="loading loading-spinner loading-md text-primary"></span>
-                    <div class="text-center space-y-1">
-                        <p class="font-mono-num text-xs font-semibold text-white/80">Planche ${page.index} / ${state.pages.length}</p>
-                        <p class="text-[11px] text-white/45 mt-scan-pulse">Traduction en cours…</p>
-                    </div>
+                    <p class="font-mono-num text-xs font-medium text-white/50">Planche ${page.index}</p>
                 </div>
             `;
             return slot;
@@ -983,27 +986,17 @@
             `;
         }
 
-        async function fetchTranslatedPageWithRetry(page, retries = 2) {
+        async function postWorkerJsonWithRetry(url, payload, retries = 2) {
             let lastErr = null;
             for (let attempt = 0; attempt <= retries; attempt++) {
                 try {
                     const headers = { "Content-Type": "application/json" };
                     if (!URLS.useDirectWorker) headers["X-CSRFToken"] = CSRF_TOKEN;
 
-                    const resp = await fetch(URLS.translatePage, {
+                    const resp = await fetch(url, {
                         method: "POST",
                         headers,
-                        body: JSON.stringify({
-                            image_url: page.url,
-                            referer: state.referer,
-                            source_lang: CHAPTER_META.sourceLang,
-                            target_lang: CHAPTER_META.targetLang,
-                            chapter_title: state.chapterTitle,
-                            chapter_session_id: String(CHAPTER_META.historyId),
-                            series_synopsis: CHAPTER_META.seriesSynopsis || null,
-                            series_genres: CHAPTER_META.seriesGenres || null,
-                            skip_free_text: state.skipFreeText,
-                        }),
+                        body: JSON.stringify(payload),
                     });
                     let data = {};
                     try {
@@ -1023,13 +1016,60 @@
                     }
                 }
             }
-            throw lastErr || new Error("Impossible de traduire cette planche.");
+            throw lastErr || new Error("Erreur de communication avec le moteur.");
+        }
+
+        async function fetchTranslatedPageWithRetry(page, retries = 2) {
+            return postWorkerJsonWithRetry(
+                URLS.translatePage,
+                {
+                    image_url: page.url,
+                    referer: state.referer,
+                    source_lang: CHAPTER_META.sourceLang,
+                    target_lang: CHAPTER_META.targetLang,
+                    chapter_title: state.chapterTitle,
+                    chapter_session_id: String(CHAPTER_META.historyId),
+                    series_synopsis: CHAPTER_META.seriesSynopsis || null,
+                    series_genres: CHAPTER_META.seriesGenres || null,
+                    skip_free_text: state.skipFreeText,
+                },
+                retries
+            );
+        }
+
+        async function renderScannedPage(page, detectedLang, token) {
+            if (token !== state.sessionToken) return;
+            try {
+                const data = await postWorkerJsonWithRetry(
+                    URLS.renderPage,
+                    {
+                        image_url: page.url,
+                        referer: state.referer,
+                        target_lang: CHAPTER_META.targetLang,
+                        detected_lang: detectedLang || "en",
+                        bubbles: page.scanBubbles || [],
+                    },
+                    2
+                );
+                if (token !== state.sessionToken) return;
+                page.data = data;
+                page.status = "done";
+                renderPageResult(page);
+                setCachedPage(page.url, data);
+                state.completed += 1;
+                updateTranslateStatus();
+            } catch (err) {
+                if (token !== state.sessionToken) return;
+                page.status = "error";
+                renderPageError(page, err.message || "Erreur réseau.");
+                state.completed += 1;
+                updateTranslateStatus();
+            }
         }
 
         async function translateSinglePage(page, token) {
             if (token !== state.sessionToken) return;
 
-            // 1. Instant hit from browser IndexedDB cache (0 ms reload!)
             const cached = await getCachedPage(page.url);
             if (cached) {
                 if (token !== state.sessionToken) return;
@@ -1041,7 +1081,6 @@
                 return;
             }
 
-            // 2. Call translation service (with 2 automatic retries on transient errors)
             try {
                 const data = await fetchTranslatedPageWithRetry(page, 2);
                 if (token !== state.sessionToken) return;
@@ -1067,29 +1106,154 @@
             updateTranslateStatus();
             const body = document.getElementById(`page-body-${page.index}`);
             if (body) {
+                body.className = "w-full min-h-[280px] flex flex-col items-center justify-center gap-3 py-16 px-6 bg-[#111115] border-b border-white/5";
                 body.innerHTML = `<span class="loading loading-spinner loading-md text-primary"></span>`;
             }
-            await translateSinglePage(page, state.sessionToken);
+            if (page.bubblesTranslated && Array.isArray(page.scanBubbles)) {
+                await renderScannedPage(page, state.detectedLang || "en", state.sessionToken);
+            } else {
+                await translateSinglePage(page, state.sessionToken);
+            }
         }
 
-        async function runParallelQueue(token) {
-            // Concurrency = 2 balances fast throughput with low RAM usage on 2GB Vercel containers
-            const CONCURRENCY = 2;
+        async function runPool(items, concurrency, fn, token) {
             let cursor = 0;
-
             async function worker() {
-                while (cursor < state.pages.length) {
+                while (cursor < items.length) {
                     if (token !== state.sessionToken) return;
                     const idx = cursor++;
-                    await translateSinglePage(state.pages[idx], token);
+                    await fn(items[idx]);
                 }
             }
-
             const workers = [];
-            for (let i = 0; i < Math.min(CONCURRENCY, state.pages.length); i++) {
+            for (let i = 0; i < Math.min(concurrency, items.length); i++) {
                 workers.push(worker());
             }
             await Promise.all(workers);
+        }
+
+        async function runChapterPipeline(token) {
+            // Concurrency = 2 keeps memory comfortably under 2GB on Vercel container instances
+            const CONCURRENCY = 2;
+
+            // Step 0: Hydrate any pages already cached in browser IndexedDB instantaneously
+            const uncachedPages = [];
+            for (const page of state.pages) {
+                if (token !== state.sessionToken) return;
+                const cached = await getCachedPage(page.url);
+                if (cached) {
+                    page.data = cached;
+                    page.status = "done";
+                    renderPageResult(page);
+                    state.completed += 1;
+                    updateTranslateStatus();
+                } else {
+                    uncachedPages.push(page);
+                }
+            }
+            if (!uncachedPages.length || token !== state.sessionToken) return;
+
+            // Pass 1: Scan all uncached pages (RT-DETR + OCR + styles) to collect every bubble of the chapter
+            const pagesWithBubbles = [];
+            const scanFailedPages = [];
+
+            await runPool(uncachedPages, CONCURRENCY, async (page) => {
+                try {
+                    const scan = await postWorkerJsonWithRetry(
+                        URLS.scanPage,
+                        {
+                            image_url: page.url,
+                            referer: state.referer,
+                            source_lang: CHAPTER_META.sourceLang,
+                            chapter_title: state.chapterTitle,
+                            skip_free_text: state.skipFreeText,
+                        },
+                        2
+                    );
+                    if (token !== state.sessionToken) return;
+                    page.scanBubbles = Array.isArray(scan.bubbles) ? scan.bubbles : [];
+                    if (!page.scanBubbles.length) {
+                        // Artwork-only / skipped-credits page: render immediately without waiting for Pass 2
+                        page.bubblesTranslated = true;
+                        await renderScannedPage(page, CHAPTER_META.sourceLang === "auto" ? "en" : CHAPTER_META.sourceLang, token);
+                    } else {
+                        pagesWithBubbles.push(page);
+                    }
+                } catch (_) {
+                    if (token !== state.sessionToken) return;
+                    scanFailedPages.push(page);
+                }
+            }, token);
+
+            if (token !== state.sessionToken) return;
+
+            // Preserve strict reading order (page 1 -> page N) before calling Pass 2
+            pagesWithBubbles.sort((a, b) => a.index - b.index);
+
+            // Pass 2: Translate ALL bubbles of the chapter in ONE contextual request
+            // (Groq 120B -> Qwen 27B -> automatic free Google Translate fallback)
+            let detectedLang = CHAPTER_META.sourceLang === "auto" ? "en" : CHAPTER_META.sourceLang;
+            if (pagesWithBubbles.length) {
+                const allTexts = [];
+                const bubbleMap = [];
+                for (const page of pagesWithBubbles) {
+                    page.scanBubbles.forEach((b, bIdx) => {
+                        allTexts.push(b.original_text || "");
+                        bubbleMap.push({ page, bIdx });
+                    });
+                }
+
+                let chapterTranslatedOk = false;
+                if (allTexts.length) {
+                    try {
+                        const trData = await postWorkerJsonWithRetry(
+                            URLS.translateChapter,
+                            {
+                                texts: allTexts,
+                                source_lang: CHAPTER_META.sourceLang,
+                                target_lang: CHAPTER_META.targetLang,
+                                chapter_title: state.chapterTitle,
+                                chapter_session_id: String(CHAPTER_META.historyId),
+                                series_synopsis: CHAPTER_META.seriesSynopsis || null,
+                                series_genres: CHAPTER_META.seriesGenres || null,
+                            },
+                            1
+                        );
+                        if (token !== state.sessionToken) return;
+                        if (Array.isArray(trData.translations) && trData.translations.length === allTexts.length) {
+                            detectedLang = trData.detected_lang || detectedLang;
+                            state.detectedLang = detectedLang;
+                            for (let i = 0; i < bubbleMap.length; i++) {
+                                const { page, bIdx } = bubbleMap[i];
+                                page.scanBubbles[bIdx].translated_text = trData.translations[i];
+                            }
+                            pagesWithBubbles.forEach((p) => { p.bubblesTranslated = true; });
+                            chapterTranslatedOk = true;
+                        }
+                    } catch (_) {
+                        chapterTranslatedOk = false;
+                    }
+                }
+
+                // Pass 3: Render translated bubbles onto every page (no second OCR needed!)
+                if (chapterTranslatedOk) {
+                    await runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
+                        await renderScannedPage(page, detectedLang, token);
+                    }, token);
+                } else {
+                    // Graceful fallback if chapter batch call unexpectedly failed
+                    await runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
+                        await translateSinglePage(page, token);
+                    }, token);
+                }
+            }
+
+            // Retry any page that failed during Pass 1 via single-page endpoint
+            if (scanFailedPages.length && token === state.sessionToken) {
+                await runPool(scanFailedPages, CONCURRENCY, async (page) => {
+                    await translateSinglePage(page, token);
+                }, token);
+            }
         }
 
         async function bootReader(forceReExtract = false) {
@@ -1157,7 +1321,7 @@
             setLayoutMode(state.layout);
             document.getElementById("reader-end-card").classList.remove("hidden");
 
-            runParallelQueue(token);
+            runChapterPipeline(token);
         }
 
         /* ==============================================================
