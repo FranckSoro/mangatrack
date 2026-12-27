@@ -1,0 +1,1249 @@
+{% load static %}
+{% load static tailwind_tags %}
+{% load tracker_extras %}
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% if chapter.series %}{{ chapter.series.title }}{% else %}{{ chapter.title }}{% endif %}{% if chapter_num_display %} — Ch. {{ chapter_num_display }}{% endif %} · MangaTrack</title>
+
+    <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bangers&family=Barlow+Condensed:wght@600;700;800&family=Comic+Neue:wght@400;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+
+    {% tailwind_css %}
+
+    <style>
+        html, body {
+            max-width: 100%;
+            overflow-x: clip;
+            overscroll-behavior-x: none;
+            background-color: #09090B;
+            color: #F4F4F5;
+            font-family: "Inter", system-ui, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        body[data-reader-bg="black"] { background-color: #09090B; color: #F4F4F5; }
+        body[data-reader-bg="charcoal"] { background-color: #18181B; color: #F4F4F5; }
+        body[data-reader-bg="sepia"] { background-color: #1E1914; color: #F5EFE6; }
+        body[data-reader-bg="light"] { background-color: #F4F4F5; color: #09090B; }
+
+        .reader-pill {
+            background: rgba(16, 16, 20, 0.88);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+            color: #F4F4F5;
+        }
+        .reader-sheet {
+            background: rgba(18, 18, 22, 0.96);
+            backdrop-filter: blur(22px);
+            -webkit-backdrop-filter: blur(22px);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+            color: #F4F4F5;
+        }
+
+        /* Auto-hide chrome on scroll down / reveal on scroll up */
+        #reader-topbar, #reader-bottombar {
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+            will-change: transform, opacity;
+        }
+        body.chrome-hidden #reader-topbar {
+            transform: translateY(-140%);
+            opacity: 0;
+            pointer-events: none;
+        }
+        body.chrome-hidden #reader-bottombar {
+            transform: translateY(160%);
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* 2px Vermilion top hairline progress when chrome is hidden */
+        #reader-hairline {
+            position: fixed;
+            top: 0;
+            left: 0;
+            height: 2px;
+            width: 0%;
+            background-color: #E11D48;
+            z-index: 80;
+            pointer-events: none;
+            opacity: 0;
+            transition: width 0.1s linear, opacity 0.25s ease;
+        }
+        body.chrome-hidden #reader-hairline { opacity: 1; }
+
+        /* Reading strip & pages */
+        #reader-pages {
+            width: 100%;
+            margin-left: auto;
+            margin-right: auto;
+            transition: max-width 0.22s ease;
+        }
+        #reader-pages[data-width="756"] { max-width: 756px; }
+        #reader-pages[data-width="920"] { max-width: 920px; }
+        #reader-pages[data-width="full"] { max-width: 100%; }
+
+        .manga-page-stage {
+            position: relative;
+            width: 100%;
+            user-select: none;
+            overflow: hidden;
+            background: #0F0F12;
+            line-height: 0;
+        }
+        .manga-page-stage img {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+        .bubble-layer {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+        }
+        .bubble-box {
+            position: absolute;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 4px 10px;
+            pointer-events: auto;
+            cursor: pointer;
+            border-radius: 8px;
+            transition: outline 0.15s ease, background-color 0.15s ease;
+        }
+        .bubble-box:hover { outline: 1.5px dashed rgba(225, 29, 72, 0.75); }
+        .bubble-text {
+            display: block;
+            width: 100%;
+            line-height: 1.18;
+            overflow-wrap: break-word;
+            font-family: "Comic Neue", "Barlow Condensed", sans-serif;
+        }
+        .bubble-box.server-hotspot .bubble-text { display: none !important; }
+        .bubble-box.server-hotspot.peek-original {
+            background: rgba(9, 9, 11, 0.94) !important;
+            z-index: 20;
+            outline: 1px solid rgba(225, 29, 72, 0.8);
+        }
+        .bubble-box.server-hotspot.peek-original .bubble-text {
+            display: block !important;
+            color: #F4F4F5 !important;
+            font-size: 13px !important;
+            padding: 4px 6px;
+        }
+
+        /* Translating scan shimmer placeholder */
+        @keyframes mt-pulse-bar {
+            0%, 100% { opacity: 0.45; }
+            50% { opacity: 0.95; }
+        }
+        .mt-scan-pulse { animation: mt-pulse-bar 1.5s ease-in-out infinite; }
+    </style>
+</head>
+
+<body data-reader-bg="black" class="min-h-screen flex flex-col selection:bg-primary/30 selection:text-white">
+
+    <!-- 2px Immersive Scroll Progress Hairline -->
+    <div id="reader-hairline"></div>
+
+    <!-- Toast Container -->
+    <div id="reader-toast-container" class="fixed top-20 right-4 z-[95] flex flex-col gap-2 max-w-[calc(100vw-2rem)] sm:max-w-sm pointer-events-none"></div>
+
+    <!-- FLOATING TOP PILL HEADER (AniVerse Pattern) -->
+    <header id="reader-topbar" class="fixed top-3 inset-x-3 z-50 flex justify-center pointer-events-none">
+        <div class="pointer-events-auto reader-pill rounded-full w-full max-w-[740px] h-14 sm:h-16 px-2.5 sm:px-3.5 flex items-center justify-between gap-2 sm:gap-3">
+            <!-- Left: Back + Cover + Series/Chapter Title -->
+            <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                <a href="{% if chapter.series %}{% url 'tracker:series_detail' chapter.series.slug %}{% else %}{% url 'translator:home' %}{% endif %}"
+                   class="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                   title="{% if chapter.series %}Retour à {{ chapter.series.title }}{% else %}Retour au Traducteur{% endif %}"
+                   aria-label="Retour">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+                    </svg>
+                </a>
+
+                {% if chapter.series and chapter.series.cover_url %}
+                <a href="{% url 'tracker:series_detail' chapter.series.slug %}"
+                   class="w-7 h-10 sm:w-8 sm:h-11 rounded-md overflow-hidden ring-1 ring-white/15 shrink-0 hidden xs:block sm:block">
+                    <img src="{{ chapter.series.cover_url }}" alt="{{ chapter.series.title }}" class="w-full h-full object-cover" />
+                </a>
+                {% endif %}
+
+                <div class="min-w-0 flex-1">
+                    <h1 class="font-display font-bold text-xs sm:text-sm text-white truncate leading-tight">
+                        {% if chapter.series %}{{ chapter.series.title }}{% else %}{{ chapter.title }}{% endif %}
+                    </h1>
+                    <div class="flex items-center gap-1.5 text-[11px] text-white/60 mt-0.5 truncate">
+                        <span class="truncate">
+                            {% if chapter_num_display %}Chapitre {{ chapter_num_display }}{% else %}{{ chapter.title|truncatechars:28 }}{% endif %}
+                        </span>
+                        <span class="text-white/30">·</span>
+                        <span id="top-translate-status" class="font-mono-num text-[10px] text-primary font-semibold whitespace-nowrap">
+                            Scan…
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right: Page Counter Popover Trigger + Quick VO Toggle -->
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div class="relative">
+                    <button type="button"
+                            id="btn-page-popover"
+                            onclick="togglePagePopover(event)"
+                            class="h-8 sm:h-9 px-3 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-mono-num font-bold text-white flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Aller à une page">
+                        <span id="current-page-num">1</span>
+                        <span class="text-white/40">/</span>
+                        <span id="total-pages-num">{{ chapter.pages_count|default:"…" }}</span>
+                    </button>
+
+                    <!-- Page Jump Popover -->
+                    <div id="page-popover" class="hidden absolute right-0 top-full mt-2.5 w-72 max-w-[calc(100vw-2rem)] reader-sheet rounded-2xl p-3.5 z-[70]">
+                        <div class="flex items-center justify-between text-xs text-white/70 pb-2.5 mb-2.5 border-b border-white/10">
+                            <span class="font-semibold text-white">Planches du chapitre</span>
+                            <span id="popover-page-summary" class="font-mono-num">1 / 1</span>
+                        </div>
+                        <div id="page-popover-grid" class="grid grid-cols-6 gap-1.5 max-h-56 overflow-y-auto"></div>
+                    </div>
+                </div>
+
+                <button type="button"
+                        id="btn-top-vo"
+                        onclick="toggleOriginalView()"
+                        class="h-8 sm:h-9 px-2.5 sm:px-3 rounded-full bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-bold uppercase tracking-wider text-white/85 transition-colors cursor-pointer"
+                        title="Basculer Traduction / Version Originale (touche V)">
+                    <span id="btn-top-vo-label">VO</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN READING CANVAS -->
+    <main id="reader-canvas" class="flex-1 w-full pt-20 sm:pt-24 pb-32">
+        <!-- Error banner (hidden by default) -->
+        <div id="reader-error-box" class="hidden max-w-[756px] mx-auto px-4 mb-6">
+            <div class="rounded-2xl bg-red-950/80 border border-red-500/30 p-4 text-sm text-red-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <span id="reader-error-text">Erreur lors du chargement du chapitre.</span>
+                <button type="button" onclick="bootReader(true)" class="btn btn-xs btn-error rounded-full px-4">Réessayer</button>
+            </div>
+        </div>
+
+        <!-- Seamless Manga / Webtoon Strip -->
+        <div id="reader-pages" data-width="756" class="flex flex-col items-center">
+            <!-- Initial loading skeleton -->
+            <div id="initial-loader" class="w-full py-24 flex flex-col items-center justify-center gap-4 text-center px-6">
+                <span class="loading loading-spinner loading-lg text-primary"></span>
+                <div class="space-y-1">
+                    <p class="font-display font-bold text-base text-white">Préparation du chapitre…</p>
+                    <p class="text-xs text-white/55">Extraction des planches et mise en file rapide (3 en parallèle).</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Page-by-page controls (visible only in Single Page Manga mode) -->
+        <div id="single-page-controls" class="hidden max-w-[756px] mx-auto px-4 mt-4 flex items-center justify-center gap-3">
+            <button type="button" onclick="changeSinglePage(-1)" class="btn btn-sm bg-white/10 hover:bg-white/20 text-white border-white/10 rounded-full px-4">
+                ← Page précédente
+            </button>
+            <span id="single-page-indicator" class="font-mono-num text-xs text-white/75 font-semibold">1 / 1</span>
+            <button type="button" onclick="changeSinglePage(1)" class="btn btn-sm bg-white/10 hover:bg-white/20 text-white border-white/10 rounded-full px-4">
+                Page suivante →
+            </button>
+        </div>
+
+        <!-- END-OF-CHAPTER CARD (AniVerse Pattern) -->
+        <section id="reader-end-card" class="hidden max-w-[576px] mx-auto mt-12 mb-6 px-4">
+            <div class="reader-sheet rounded-3xl p-6 sm:p-8 text-center space-y-5">
+                {% if chapter.series and chapter.series.cover_url %}
+                <div class="w-24 aspect-[2/3] mx-auto rounded-xl overflow-hidden ring-1 ring-white/15 shadow-xl">
+                    <img src="{{ chapter.series.cover_url }}" alt="{{ chapter.series.title }}" class="w-full h-full object-cover" />
+                </div>
+                {% endif %}
+
+                <div class="space-y-1.5">
+                    <p class="text-[11px] font-mono-num uppercase tracking-widest text-primary font-bold">
+                        {% if chapter.series %}{{ chapter.series.title }}{% else %}Lecture terminée{% endif %}
+                    </p>
+                    <h2 class="font-display text-2xl font-extrabold text-white">
+                        Fin du {% if chapter_num_display %}chapitre {{ chapter_num_display }}{% else %}chapitre{% endif %}
+                    </h2>
+                    {% if chapter.series %}
+                    <p class="text-xs text-emerald-400 font-medium">
+                        ✓ Enregistré dans votre bibliothèque MangaTrack
+                    </p>
+                    {% endif %}
+                </div>
+
+                <div class="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    {% if chapter.series %}
+                    <a href="{% url 'tracker:series_detail' chapter.series.slug %}"
+                       class="btn btn-sm sm:btn-md bg-white/10 hover:bg-white/15 text-white border border-white/10 rounded-full px-5">
+                        Tous les chapitres
+                    </a>
+                    {% else %}
+                    <a href="{% url 'translator:home' %}"
+                       class="btn btn-sm sm:btn-md bg-white/10 hover:bg-white/15 text-white border border-white/10 rounded-full px-5">
+                        Traducteur
+                    </a>
+                    {% endif %}
+
+                    <button type="button"
+                            id="btn-end-next-chapter"
+                            onclick="navigateToNeighbor('next')"
+                            class="hidden btn btn-sm sm:btn-md btn-primary rounded-full px-6 font-semibold gap-1.5">
+                        Traduire le chapitre suivant →
+                    </button>
+                </div>
+
+                <div class="pt-2">
+                    <button type="button"
+                            onclick="clearChapterCacheAndRetranslate()"
+                            class="text-xs text-white/45 hover:text-white/80 underline underline-offset-4 transition-colors cursor-pointer">
+                        Retraduire toutes les planches (vider le cache local)
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- FLOATING BOTTOM PILL BAR (AniVerse Pattern) -->
+    <footer id="reader-bottombar" aria-label="Navigation du lecteur" class="fixed bottom-4 inset-x-3 z-50 flex items-center justify-center gap-2 sm:gap-3 pointer-events-none">
+        <!-- Left circular button: Fullscreen -->
+        <button type="button"
+                onclick="toggleFullscreen()"
+                class="pointer-events-auto reader-pill w-11 h-11 sm:w-13 sm:h-13 rounded-full hidden sm:flex items-center justify-center text-white/80 hover:text-white hover:border-white/25 transition-all cursor-pointer shrink-0"
+                title="Plein écran"
+                aria-label="Plein écran">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"></path>
+            </svg>
+        </button>
+
+        <!-- Center Navigation Pill -->
+        <div class="pointer-events-auto reader-pill rounded-full h-12 sm:h-13 px-1.5 sm:px-2 flex items-center gap-1 max-w-full">
+            <button type="button"
+                    id="btn-nav-prev"
+                    onclick="navigateToNeighbor('prev')"
+                    disabled
+                    class="h-9 sm:h-10 px-2.5 sm:px-4 rounded-full text-xs sm:text-sm font-medium text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:pointer-events-none transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap">
+                <span>‹</span>
+                <span class="hidden sm:inline">Précédent</span>
+                <span class="sm:hidden">Préc.</span>
+            </button>
+
+            <button type="button"
+                    onclick="toggleDrawer('chapters')"
+                    class="h-9 sm:h-10 px-3 sm:px-4 rounded-full bg-white/8 hover:bg-white/15 text-xs sm:text-sm font-display font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap">
+                <span>{% if chapter_num_display %}Ch. {{ chapter_num_display }}{% else %}Chapitres{% endif %}</span>
+                <svg class="w-3.5 h-3.5 text-white/60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                </svg>
+            </button>
+
+            <button type="button"
+                    id="btn-nav-next"
+                    onclick="navigateToNeighbor('next')"
+                    disabled
+                    class="h-9 sm:h-10 px-2.5 sm:px-4 rounded-full text-xs sm:text-sm font-medium text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:pointer-events-none transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap">
+                <span class="hidden sm:inline">Suivant</span>
+                <span class="sm:hidden">Suiv.</span>
+                <span>›</span>
+            </button>
+        </div>
+
+        <!-- Right circular button: Reader Settings -->
+        <button type="button"
+                onclick="toggleDrawer('settings')"
+                class="pointer-events-auto reader-pill w-11 h-11 sm:w-13 sm:h-13 rounded-full flex items-center justify-center text-white/80 hover:text-white hover:border-white/25 transition-all cursor-pointer shrink-0"
+                title="Paramètres de lecture"
+                aria-label="Paramètres de lecture">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"></path>
+            </svg>
+        </button>
+    </footer>
+
+    <!-- FLOATING CIRCULAR SCROLL-TO-TOP + VERMILION PROGRESS RING (AniVerse Pattern) -->
+    <button type="button"
+            id="btn-scroll-top"
+            onclick="window.scrollTo({ top: 0, behavior: 'smooth' })"
+            class="fixed bottom-20 sm:bottom-5 right-4 z-40 w-11 h-11 sm:w-13 sm:h-13 rounded-full reader-pill flex items-center justify-center opacity-0 pointer-events-none transition-opacity duration-200 cursor-pointer"
+            title="Retour en haut"
+            aria-label="Retour en haut">
+        <svg class="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 48 48">
+            <circle cx="24" cy="24" r="21" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="2.5"></circle>
+            <circle id="scroll-progress-ring" cx="24" cy="24" r="21" fill="none" stroke="#E11D48" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="131.95" stroke-dashoffset="131.95"></circle>
+        </svg>
+        <svg class="w-4 h-4 text-white relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 15l7-7 7 7"></path>
+        </svg>
+    </button>
+
+    <!-- DRAWER BACKDROP -->
+    <div id="drawer-backdrop" onclick="closeDrawers()" class="hidden fixed inset-0 z-[65] bg-black/60 backdrop-blur-sm"></div>
+
+    <!-- RIGHT FLOATING CHAPTER SELECTOR SHEET (AniVerse Pattern) -->
+    <aside id="drawer-chapters" class="hidden fixed top-3 bottom-3 right-3 z-[75] w-[calc(100vw-1.5rem)] max-w-md reader-sheet rounded-3xl flex flex-col overflow-hidden">
+        <div class="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+                <h2 class="font-display font-bold text-base text-white truncate">Chapitres de la série</h2>
+                <p class="text-xs text-white/55 truncate">{% if chapter.series %}{{ chapter.series.title }}{% else %}Chapitres traduits{% endif %}</p>
+            </div>
+            <button type="button" onclick="closeDrawers()" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer">✕</button>
+        </div>
+
+        <div class="p-3.5 border-b border-white/10">
+            <input type="search"
+                   id="chapter-sheet-search"
+                   oninput="filterChapterSheet(this.value)"
+                   placeholder="Rechercher un chapitre…"
+                   class="input input-sm w-full h-10 rounded-xl bg-white/8 border-white/10 text-white placeholder:text-white/40 focus:border-primary" />
+        </div>
+
+        <div id="chapter-sheet-list" class="flex-1 overflow-y-auto p-3 space-y-2">
+            {% for ch in series_chapters %}
+            <a href="{% url 'translator:reader' ch.id %}"
+               data-search="{{ ch.title|lower }} {{ ch.chapter_number|default:'' }}"
+               class="chapter-sheet-item flex items-center gap-3 p-3 rounded-2xl border transition-all {% if ch.id == chapter.id %}bg-primary/15 border-primary/50{% else %}bg-white/5 border-white/8 hover:bg-white/10{% endif %}">
+                <div class="w-11 h-14 rounded-lg bg-white/10 flex items-center justify-center font-mono-num font-bold text-sm text-white/80 shrink-0 overflow-hidden">
+                    {% if chapter.series and chapter.series.cover_url %}
+                    <img src="{{ chapter.series.cover_url }}" alt="" class="w-full h-full object-cover opacity-80" loading="lazy" />
+                    {% else %}
+                    {{ ch.chapter_number|default:"#"|format_chapter }}
+                    {% endif %}
+                </div>
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                        <span class="font-display font-bold text-sm text-white truncate">
+                            {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:32 }}{% endif %}
+                        </span>
+                        {% if ch.id == chapter.id %}
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary text-white shrink-0">En cours</span>
+                        {% endif %}
+                    </div>
+                    <p class="text-[11px] text-white/50 truncate mt-0.5">
+                        {{ ch.source_lang|upper }} → {{ ch.target_lang|upper }} · {{ ch.pages_count }} planches · {{ ch.last_opened_at|date:"d/m/Y" }}
+                    </p>
+                </div>
+            </a>
+            {% empty %}
+            <div class="p-8 text-center text-xs text-white/50">
+                Ce chapitre est le premier enregistré pour cette série.
+            </div>
+            {% endfor %}
+        </div>
+
+        {% if chapter.series %}
+        <div class="p-3.5 border-t border-white/10">
+            <a href="{% url 'tracker:series_detail' chapter.series.slug %}" class="btn btn-sm w-full bg-white/10 hover:bg-white/15 text-white border-white/10 rounded-xl">
+                Ouvrir la fiche de la série →
+            </a>
+        </div>
+        {% endif %}
+    </aside>
+
+    <!-- RIGHT FLOATING SETTINGS DRAWER (AniVerse Pattern) -->
+    <aside id="drawer-settings" class="hidden fixed top-3 bottom-3 right-3 z-[75] w-[calc(100vw-1.5rem)] max-w-md reader-sheet rounded-3xl flex flex-col overflow-hidden">
+        <div class="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between gap-3">
+            <h2 class="font-display font-bold text-base text-white">Paramètres de lecture</h2>
+            <button type="button" onclick="closeDrawers()" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer">✕</button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-5 space-y-6 text-sm">
+            <!-- Reading mode -->
+            <div class="space-y-2.5">
+                <p class="text-xs font-semibold uppercase tracking-wider text-white/55">Mode de lecture</p>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" id="set-mode-webtoon" onclick="setLayoutMode('webtoon')" class="btn btn-sm rounded-xl border">
+                        Défilement vertical
+                    </button>
+                    <button type="button" id="set-mode-manga" onclick="setLayoutMode('manga')" class="btn btn-sm rounded-xl border">
+                        Page simple
+                    </button>
+                </div>
+            </div>
+
+            <!-- Column width -->
+            <div class="space-y-2.5">
+                <p class="text-xs font-semibold uppercase tracking-wider text-white/55">Largeur de lecture</p>
+                <div class="grid grid-cols-3 gap-2">
+                    <button type="button" data-width-opt="756" onclick="setReaderWidth('756')" class="btn btn-xs sm:btn-sm rounded-xl border">756 px</button>
+                    <button type="button" data-width-opt="920" onclick="setReaderWidth('920')" class="btn btn-xs sm:btn-sm rounded-xl border">920 px</button>
+                    <button type="button" data-width-opt="full" onclick="setReaderWidth('full')" class="btn btn-xs sm:btn-sm rounded-xl border">Plein</button>
+                </div>
+            </div>
+
+            <!-- Background swatches -->
+            <div class="space-y-2.5">
+                <p class="text-xs font-semibold uppercase tracking-wider text-white/55">Fond du lecteur</p>
+                <div class="grid grid-cols-4 gap-2">
+                    <button type="button" data-bg-opt="black" onclick="setReaderBg('black')" class="p-2.5 rounded-xl border border-white/15 bg-[#09090B] text-white text-xs font-medium cursor-pointer">Noir</button>
+                    <button type="button" data-bg-opt="charcoal" onclick="setReaderBg('charcoal')" class="p-2.5 rounded-xl border border-white/15 bg-[#18181B] text-white text-xs font-medium cursor-pointer">Anthracite</button>
+                    <button type="button" data-bg-opt="sepia" onclick="setReaderBg('sepia')" class="p-2.5 rounded-xl border border-white/15 bg-[#1E1914] text-[#F5EFE6] text-xs font-medium cursor-pointer">Sépia</button>
+                    <button type="button" data-bg-opt="light" onclick="setReaderBg('light')" class="p-2.5 rounded-xl border border-white/15 bg-[#F4F4F5] text-[#09090B] text-xs font-medium cursor-pointer">Clair</button>
+                </div>
+            </div>
+
+            <!-- Translation controls -->
+            <div class="space-y-3 pt-2 border-t border-white/10">
+                <p class="text-xs font-semibold uppercase tracking-wider text-white/55">Traduction</p>
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                    <span class="text-xs text-white/85">Afficher la Version Originale (VO)</span>
+                    <input type="checkbox" id="chk-settings-vo" onchange="toggleOriginalView()" class="toggle toggle-primary toggle-sm" />
+                </label>
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                    <span class="text-xs text-white/85">Bulles uniquement (conserver les SFX en VO)</span>
+                    <input type="checkbox" id="chk-settings-skip-free" {% if skip_free %}checked{% endif %} onchange="toggleSkipFreeText(this.checked)" class="toggle toggle-primary toggle-sm" />
+                </label>
+                <button type="button" onclick="clearChapterCacheAndRetranslate()" class="btn btn-sm btn-outline border-white/15 text-white/80 hover:text-white w-full rounded-xl mt-1">
+                    ↻ Retraduire ce chapitre (vider le cache local)
+                </button>
+            </div>
+
+            <!-- Keyboard shortcuts -->
+            <div class="space-y-2 pt-2 border-t border-white/10 text-xs text-white/55">
+                <p class="font-semibold uppercase tracking-wider">Raccourcis clavier</p>
+                <div class="grid grid-cols-2 gap-1.5">
+                    <span><kbd class="kbd kbd-xs bg-white/10 text-white">B</kbd> Masquer barres</span>
+                    <span><kbd class="kbd kbd-xs bg-white/10 text-white">V</kbd> Basculer VO / Trad</span>
+                    <span><kbd class="kbd kbd-xs bg-white/10 text-white">←</kbd> <kbd class="kbd kbd-xs bg-white/10 text-white">→</kbd> Pages</span>
+                    <span><kbd class="kbd kbd-xs bg-white/10 text-white">Échap</kbd> Fermer</span>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <script>
+        const CSRF_TOKEN = "{{ csrf_token }}";
+        const TRANSLATOR_PUBLIC_URL = "{{ translator_public_url|escapejs }}";
+        const CHAPTER_META = {
+            historyId: {{ chapter.id }},
+            sourceUrl: "{{ chapter.source_url|escapejs }}",
+            title: "{{ chapter.title|escapejs }}",
+            sourceLang: "{{ chapter.source_lang|escapejs }}",
+            targetLang: "{{ chapter.target_lang|escapejs }}",
+            seriesId: "{{ chapter.series_id|default:'' }}",
+            skipFreeText: {{ skip_free|yesno:"true,false" }},
+        };
+        const INITIAL_EXTRACT = {{ cached_extract_json|safe }};
+        const URLS = {
+            extract: "{% url 'translator:api_extract' %}",
+            translatePage: TRANSLATOR_PUBLIC_URL
+                ? `${TRANSLATOR_PUBLIC_URL}/api/translate-page`
+                : "{% url 'translator:api_translate_page' %}",
+            useDirectWorker: Boolean(TRANSLATOR_PUBLIC_URL),
+        };
+
+        const state = {
+            pages: [],
+            completed: 0,
+            layout: localStorage.getItem("mt_reader_layout") || "webtoon",
+            width: localStorage.getItem("mt_reader_width") || "756",
+            bg: localStorage.getItem("mt_reader_bg") || "black",
+            showOriginal: false,
+            skipFreeText: CHAPTER_META.skipFreeText,
+            currentPageIdx: 0,
+            referer: null,
+            nextChapterUrl: null,
+            prevChapterUrl: null,
+            chapterTitle: CHAPTER_META.title,
+            sessionToken: 0,
+        };
+
+        /* ==============================================================
+           EPHEMERAL BROWSER INDEXEDDB CACHE (0 server image storage!)
+           Reloading F5 or re-opening a chapter restores pages in <100ms.
+           ============================================================== */
+        const IDB_NAME = "mt_reader_cache_v1";
+        const IDB_STORE = "pages";
+        const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+        const CACHE_MAX_ITEMS = 90;
+
+        function openCacheDB() {
+            return new Promise((resolve) => {
+                if (!window.indexedDB) return resolve(null);
+                try {
+                    const req = indexedDB.open(IDB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains(IDB_STORE)) {
+                            db.createObjectStore(IDB_STORE, { keyPath: "key" });
+                        }
+                    };
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => resolve(null);
+                } catch (_) {
+                    resolve(null);
+                }
+            });
+        }
+
+        function pageCacheKey(pageUrl) {
+            return `${CHAPTER_META.historyId}|${CHAPTER_META.sourceLang}|${CHAPTER_META.targetLang}|${state.skipFreeText ? 1 : 0}|${pageUrl}`;
+        }
+
+        async function getCachedPage(pageUrl) {
+            const db = await openCacheDB();
+            if (!db) return null;
+            return new Promise((resolve) => {
+                try {
+                    const tx = db.transaction(IDB_STORE, "readonly");
+                    const req = tx.objectStore(IDB_STORE).get(pageCacheKey(pageUrl));
+                    req.onsuccess = () => {
+                        const rec = req.result;
+                        if (!rec || (Date.now() - rec.ts > CACHE_TTL_MS)) return resolve(null);
+                        resolve(rec.data);
+                    };
+                    req.onerror = () => resolve(null);
+                } catch (_) {
+                    resolve(null);
+                }
+            });
+        }
+
+        async function setCachedPage(pageUrl, data) {
+            const db = await openCacheDB();
+            if (!db) return;
+            try {
+                const tx = db.transaction(IDB_STORE, "readwrite");
+                const store = tx.objectStore(IDB_STORE);
+                store.put({ key: pageCacheKey(pageUrl), ts: Date.now(), data });
+                // Lightweight eviction when exceeding max items
+                const countReq = store.count();
+                countReq.onsuccess = () => {
+                    if (countReq.result > CACHE_MAX_ITEMS) {
+                        const allReq = store.getAll();
+                        allReq.onsuccess = () => {
+                            const items = (allReq.result || []).sort((a, b) => a.ts - b.ts);
+                            const removeCount = items.length - CACHE_MAX_ITEMS;
+                            for (let i = 0; i < removeCount; i++) {
+                                store.delete(items[i].key);
+                            }
+                        };
+                    }
+                };
+            } catch (_) {}
+        }
+
+        async function clearChapterCache() {
+            const db = await openCacheDB();
+            if (!db) return;
+            const prefix = `${CHAPTER_META.historyId}|`;
+            return new Promise((resolve) => {
+                try {
+                    const tx = db.transaction(IDB_STORE, "readwrite");
+                    const store = tx.objectStore(IDB_STORE);
+                    const req = store.getAllKeys();
+                    req.onsuccess = () => {
+                        (req.result || []).forEach((k) => {
+                            if (String(k).startsWith(prefix)) store.delete(k);
+                        });
+                        resolve();
+                    };
+                    req.onerror = () => resolve();
+                } catch (_) {
+                    resolve();
+                }
+            });
+        }
+
+        /* ==============================================================
+           TOAST & PREFERENCES
+           ============================================================== */
+        function showToast(msg, type = "info") {
+            const c = document.getElementById("reader-toast-container");
+            const el = document.createElement("div");
+            const accent = type === "success" ? "border-emerald-500/40 text-emerald-200" :
+                           type === "error" ? "border-red-500/40 text-red-200" :
+                           "border-white/15 text-white";
+            el.className = `pointer-events-auto reader-sheet rounded-2xl px-4 py-2.5 text-xs font-medium border ${accent} shadow-xl`;
+            el.textContent = msg;
+            c.appendChild(el);
+            setTimeout(() => el.remove(), 3500);
+        }
+
+        function setReaderBg(bg) {
+            state.bg = bg;
+            localStorage.setItem("mt_reader_bg", bg);
+            document.body.setAttribute("data-reader-bg", bg);
+            document.querySelectorAll("[data-bg-opt]").forEach((b) => {
+                b.classList.toggle("ring-2", b.dataset.bgOpt === bg);
+                b.classList.toggle("ring-primary", b.dataset.bgOpt === bg);
+            });
+        }
+
+        function setReaderWidth(w) {
+            state.width = w;
+            localStorage.setItem("mt_reader_width", w);
+            document.getElementById("reader-pages").setAttribute("data-width", w);
+            document.querySelectorAll("[data-width-opt]").forEach((b) => {
+                const active = b.dataset.widthOpt === w;
+                b.className = active
+                    ? "btn btn-xs sm:btn-sm btn-primary rounded-xl"
+                    : "btn btn-xs sm:btn-sm bg-white/8 text-white/80 border-white/10 rounded-xl";
+            });
+        }
+
+        function setLayoutMode(mode) {
+            state.layout = mode;
+            localStorage.setItem("mt_reader_layout", mode);
+            const isManga = mode === "manga";
+            document.getElementById("set-mode-webtoon").className = !isManga
+                ? "btn btn-sm btn-primary rounded-xl"
+                : "btn btn-sm bg-white/8 text-white/80 border-white/10 rounded-xl";
+            document.getElementById("set-mode-manga").className = isManga
+                ? "btn btn-sm btn-primary rounded-xl"
+                : "btn btn-sm bg-white/8 text-white/80 border-white/10 rounded-xl";
+
+            document.getElementById("single-page-controls").classList.toggle("hidden", !isManga);
+            document.querySelectorAll("[id^='page-slot-']").forEach((slot, idx) => {
+                slot.classList.toggle("hidden", isManga && idx !== state.currentPageIdx);
+            });
+            updatePageIndicator(state.currentPageIdx);
+        }
+
+        function changeSinglePage(delta) {
+            if (!state.pages.length) return;
+            const next = Math.max(0, Math.min(state.pages.length - 1, state.currentPageIdx + delta));
+            if (next !== state.currentPageIdx) {
+                state.currentPageIdx = next;
+                setLayoutMode("manga");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+        }
+
+        function toggleOriginalView() {
+            state.showOriginal = !state.showOriginal;
+            document.getElementById("btn-top-vo-label").textContent = state.showOriginal ? "TRAD" : "VO";
+            document.getElementById("btn-top-vo").classList.toggle("bg-primary", state.showOriginal);
+            const chk = document.getElementById("chk-settings-vo");
+            if (chk) chk.checked = state.showOriginal;
+
+            document.querySelectorAll(".manga-page-stage").forEach((stage) => {
+                const img = stage.querySelector("img");
+                const layer = stage.querySelector(".bubble-layer");
+                if (img) img.src = state.showOriginal ? img.dataset.originalSrc : img.dataset.translatedSrc;
+                if (layer) layer.classList.toggle("hidden", state.showOriginal);
+            });
+        }
+
+        function toggleSkipFreeText(checked) {
+            state.skipFreeText = checked;
+            clearChapterCacheAndRetranslate();
+        }
+
+        async function clearChapterCacheAndRetranslate() {
+            closeDrawers();
+            await clearChapterCache();
+            showToast("Cache local vidé — retraduction en cours…", "info");
+            bootReader(true);
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+            } else {
+                document.exitFullscreen?.().catch(() => {});
+            }
+        }
+
+        /* ==============================================================
+           DRAWERS & PAGE JUMP POPOVER
+           ============================================================== */
+        function closeDrawers() {
+            document.getElementById("drawer-backdrop").classList.add("hidden");
+            document.getElementById("drawer-chapters").classList.add("hidden");
+            document.getElementById("drawer-settings").classList.add("hidden");
+            document.getElementById("page-popover").classList.add("hidden");
+        }
+
+        function toggleDrawer(which) {
+            const target = document.getElementById(which === "chapters" ? "drawer-chapters" : "drawer-settings");
+            const wasOpen = !target.classList.contains("hidden");
+            closeDrawers();
+            if (!wasOpen) {
+                document.getElementById("drawer-backdrop").classList.remove("hidden");
+                target.classList.remove("hidden");
+            }
+        }
+
+        function togglePagePopover(evt) {
+            evt?.stopPropagation();
+            const pop = document.getElementById("page-popover");
+            pop.classList.toggle("hidden");
+        }
+
+        function filterChapterSheet(query) {
+            const q = (query || "").trim().toLowerCase();
+            document.querySelectorAll(".chapter-sheet-item").forEach((el) => {
+                const text = el.dataset.search || "";
+                el.classList.toggle("hidden", q && !text.includes(q));
+            });
+        }
+
+        function buildPagePopoverGrid() {
+            const grid = document.getElementById("page-popover-grid");
+            grid.innerHTML = "";
+            state.pages.forEach((p, idx) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.id = `pop-page-btn-${idx}`;
+                btn.textContent = String(idx + 1);
+                btn.className = "h-8 rounded-full text-xs font-mono-num font-bold transition-colors cursor-pointer bg-white/8 text-white/80 hover:bg-white/20";
+                btn.onclick = () => {
+                    closeDrawers();
+                    if (state.layout === "manga") {
+                        state.currentPageIdx = idx;
+                        setLayoutMode("manga");
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                    } else {
+                        const slot = document.getElementById(`page-slot-${p.index}`);
+                        slot?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                };
+                grid.appendChild(btn);
+            });
+        }
+
+        function updatePageIndicator(idx) {
+            const total = Math.max(1, state.pages.length);
+            const human = Math.min(total, idx + 1);
+            document.getElementById("current-page-num").textContent = String(human);
+            document.getElementById("total-pages-num").textContent = String(total);
+            document.getElementById("popover-page-summary").textContent = `${human} / ${total}`;
+            document.getElementById("single-page-indicator").textContent = `${human} / ${total}`;
+
+            document.querySelectorAll("[id^='pop-page-btn-']").forEach((btn, i) => {
+                const active = i === idx;
+                btn.className = active
+                    ? "h-8 rounded-full text-xs font-mono-num font-bold bg-primary text-white cursor-pointer"
+                    : "h-8 rounded-full text-xs font-mono-num font-bold bg-white/8 text-white/80 hover:bg-white/20 cursor-pointer";
+            });
+        }
+
+        /* ==============================================================
+           NEIGHBOR CHAPTER NAVIGATION (Prev / Next)
+           ============================================================== */
+        function updateNeighborButtons() {
+            const prevBtn = document.getElementById("btn-nav-prev");
+            const nextBtn = document.getElementById("btn-nav-next");
+            const endNextBtn = document.getElementById("btn-end-next-chapter");
+
+            prevBtn.disabled = !state.prevChapterUrl;
+            nextBtn.disabled = !state.nextChapterUrl;
+            endNextBtn.classList.toggle("hidden", !state.nextChapterUrl);
+        }
+
+        async function navigateToNeighbor(direction) {
+            const targetUrl = direction === "next" ? state.nextChapterUrl : state.prevChapterUrl;
+            if (!targetUrl) return;
+
+            const btn = direction === "next" ? document.getElementById("btn-nav-next") : document.getElementById("btn-nav-prev");
+            const endBtn = document.getElementById("btn-end-next-chapter");
+            if (btn) btn.disabled = true;
+            if (endBtn) endBtn.disabled = true;
+            showToast(direction === "next" ? "Ouverture du chapitre suivant…" : "Ouverture du chapitre précédent…", "info");
+
+            try {
+                const resp = await fetch(URLS.extract, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": CSRF_TOKEN,
+                    },
+                    body: JSON.stringify({
+                        url: targetUrl,
+                        source_lang: CHAPTER_META.sourceLang,
+                        target_lang: CHAPTER_META.targetLang,
+                        series_id: CHAPTER_META.seriesId || null,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.reader_url) {
+                    showToast(data.error || "Impossible d'ouvrir ce chapitre.", "error");
+                    updateNeighborButtons();
+                    if (endBtn) endBtn.disabled = false;
+                    return;
+                }
+                const nextUrl = state.skipFreeText ? `${data.reader_url}?skip_free=1` : data.reader_url;
+                window.location.href = nextUrl;
+            } catch (_) {
+                showToast("Erreur réseau lors du chargement du chapitre.", "error");
+                updateNeighborButtons();
+                if (endBtn) endBtn.disabled = false;
+            }
+        }
+
+        /* ==============================================================
+           PAGE RENDERING & PARALLEL TRANSLATION QUEUE (CONCURRENCY = 3)
+           ============================================================== */
+        function updateTranslateStatus() {
+            const total = state.pages.length;
+            const el = document.getElementById("top-translate-status");
+            if (!total) {
+                el.textContent = "Scan…";
+                return;
+            }
+            if (state.completed >= total) {
+                el.className = "font-mono-num text-[10px] text-emerald-400 font-semibold whitespace-nowrap";
+                el.textContent = `${CHAPTER_META.targetLang.toUpperCase()} · ${total}/${total}`;
+            } else {
+                el.className = "font-mono-num text-[10px] text-primary font-semibold whitespace-nowrap";
+                el.textContent = `${state.completed}/${total} traduites`;
+            }
+        }
+
+        function createPageSlot(page) {
+            const slot = document.createElement("figure");
+            slot.id = `page-slot-${page.index}`;
+            slot.dataset.pageIdx = String(page.index - 1);
+            slot.className = "w-full m-0";
+            slot.innerHTML = `
+                <div id="page-body-${page.index}" class="w-full min-h-[280px] flex flex-col items-center justify-center gap-3 py-16 px-6 bg-[#111115] border-b border-white/5">
+                    <span class="loading loading-spinner loading-md text-primary"></span>
+                    <div class="text-center space-y-1">
+                        <p class="font-mono-num text-xs font-semibold text-white/80">Planche ${page.index} / ${state.pages.length}</p>
+                        <p class="text-[11px] text-white/45 mt-scan-pulse">Traduction en cours…</p>
+                    </div>
+                </div>
+            `;
+            return slot;
+        }
+
+        function renderPageResult(page) {
+            const body = document.getElementById(`page-body-${page.index}`);
+            if (!body || !page.data) return;
+            const d = page.data;
+            const renderedSrc = d.translated_image || d.cleaned_image || d.original_image;
+            const imgSrc = state.showOriginal ? d.original_image : renderedSrc;
+
+            body.className = "w-full";
+            body.innerHTML = "";
+
+            const stage = document.createElement("div");
+            stage.className = "manga-page-stage";
+
+            const img = document.createElement("img");
+            img.src = imgSrc;
+            img.alt = `Planche ${page.index}`;
+            img.dataset.originalSrc = d.original_image;
+            img.dataset.translatedSrc = renderedSrc;
+            img.loading = "eager";
+            stage.appendChild(img);
+
+            const layer = document.createElement("div");
+            layer.className = "bubble-layer" + (state.showOriginal ? " hidden" : "");
+
+            for (const b of d.bubbles || []) {
+                const box = document.createElement("div");
+                box.className = "bubble-box server-hotspot";
+                box.style.left = `${b.x_pct}%`;
+                box.style.top = `${b.y_pct}%`;
+                box.style.width = `${b.w_pct}%`;
+                box.style.height = `${b.h_pct}%`;
+                box.title = `VO : ${b.original_text}`;
+
+                const span = document.createElement("span");
+                span.className = "bubble-text";
+                span.textContent = b.original_text;
+                box.appendChild(span);
+
+                box.addEventListener("click", (evt) => {
+                    evt.stopPropagation();
+                    box.classList.toggle("peek-original");
+                });
+                layer.appendChild(box);
+            }
+
+            stage.appendChild(layer);
+            body.appendChild(stage);
+        }
+
+        function renderPageError(page, msg) {
+            const body = document.getElementById(`page-body-${page.index}`);
+            if (!body) return;
+            body.className = "w-full py-12 px-6 bg-[#141013] border-b border-red-500/20 flex flex-col items-center justify-center gap-3 text-center";
+            body.innerHTML = `
+                <p class="text-xs text-red-300 font-medium">Planche ${page.index} : ${msg}</p>
+                <button type="button" onclick="retryPage(${page.index})" class="btn btn-xs btn-outline border-white/20 text-white rounded-full px-4">
+                    ↻ Réessayer cette planche
+                </button>
+            `;
+        }
+
+        async function fetchTranslatedPageWithRetry(page, retries = 1) {
+            let lastErr = null;
+            for (let attempt = 0; attempt <= retries; attempt++) {
+                try {
+                    const headers = { "Content-Type": "application/json" };
+                    if (!URLS.useDirectWorker) headers["X-CSRFToken"] = CSRF_TOKEN;
+
+                    const resp = await fetch(URLS.translatePage, {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({
+                            image_url: page.url,
+                            referer: state.referer,
+                            source_lang: CHAPTER_META.sourceLang,
+                            target_lang: CHAPTER_META.targetLang,
+                            chapter_title: state.chapterTitle,
+                            chapter_session_id: String(CHAPTER_META.historyId),
+                            skip_free_text: state.skipFreeText,
+                        }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok) {
+                        const errMsg = data.error || (data.detail && data.detail.message) || "Erreur moteur.";
+                        throw new Error(errMsg);
+                    }
+                    return data;
+                } catch (err) {
+                    lastErr = err;
+                    if (attempt < retries) {
+                        await new Promise((r) => setTimeout(r, 900));
+                    }
+                }
+            }
+            throw lastErr || new Error("Impossible de traduire cette planche.");
+        }
+
+        async function translateSinglePage(page, token) {
+            if (token !== state.sessionToken) return;
+
+            // 1. Instant hit from browser IndexedDB cache (0 ms reload!)
+            const cached = await getCachedPage(page.url);
+            if (cached) {
+                if (token !== state.sessionToken) return;
+                page.data = cached;
+                page.status = "done";
+                renderPageResult(page);
+                state.completed += 1;
+                updateTranslateStatus();
+                return;
+            }
+
+            // 2. Call translation service (with 1 automatic retry)
+            try {
+                const data = await fetchTranslatedPageWithRetry(page, 1);
+                if (token !== state.sessionToken) return;
+                page.data = data;
+                page.status = "done";
+                renderPageResult(page);
+                setCachedPage(page.url, data);
+                state.completed += 1;
+                updateTranslateStatus();
+            } catch (err) {
+                if (token !== state.sessionToken) return;
+                page.status = "error";
+                renderPageError(page, err.message || "Erreur réseau.");
+                state.completed += 1;
+                updateTranslateStatus();
+            }
+        }
+
+        async function retryPage(pageIndex) {
+            const page = state.pages.find((p) => p.index === pageIndex);
+            if (!page) return;
+            state.completed = Math.max(0, state.completed - 1);
+            updateTranslateStatus();
+            const body = document.getElementById(`page-body-${page.index}`);
+            if (body) {
+                body.innerHTML = `<span class="loading loading-spinner loading-md text-primary"></span>`;
+            }
+            await translateSinglePage(page, state.sessionToken);
+        }
+
+        async function runParallelQueue(token) {
+            // Concurrency = 3 leverages Vercel container autoscaling (~2.5-3x faster than sequential!)
+            const CONCURRENCY = 3;
+            let cursor = 0;
+
+            async function worker() {
+                while (cursor < state.pages.length) {
+                    if (token !== state.sessionToken) return;
+                    const idx = cursor++;
+                    await translateSinglePage(state.pages[idx], token);
+                }
+            }
+
+            const workers = [];
+            for (let i = 0; i < Math.min(CONCURRENCY, state.pages.length); i++) {
+                workers.push(worker());
+            }
+            await Promise.all(workers);
+        }
+
+        async function bootReader(forceReExtract = false) {
+            state.sessionToken += 1;
+            const token = state.sessionToken;
+            document.getElementById("reader-error-box").classList.add("hidden");
+
+            let extractData = (!forceReExtract && INITIAL_EXTRACT) ? INITIAL_EXTRACT : null;
+
+            if (!extractData) {
+                try {
+                    const resp = await fetch(URLS.extract, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-CSRFToken": CSRF_TOKEN,
+                        },
+                        body: JSON.stringify({
+                            url: CHAPTER_META.sourceUrl,
+                            source_lang: CHAPTER_META.sourceLang,
+                            target_lang: CHAPTER_META.targetLang,
+                            series_id: CHAPTER_META.seriesId || null,
+                        }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok) {
+                        throw new Error(data.error || "Impossible d'extraire les planches de ce chapitre.");
+                    }
+                    extractData = data;
+                } catch (err) {
+                    document.getElementById("initial-loader")?.remove();
+                    document.getElementById("reader-error-text").textContent = err.message || "Erreur réseau.";
+                    document.getElementById("reader-error-box").classList.remove("hidden");
+                    return;
+                }
+            }
+
+            if (token !== state.sessionToken) return;
+
+            if (extractData.auto_added_to_library && extractData.series_title) {
+                showToast(`« ${extractData.series_title} » ajoutée automatiquement à ta bibliothèque !`, "success");
+            } else if (extractData.progress_updated && extractData.series_title) {
+                showToast(`Progression mise à jour pour ${extractData.series_title}`, "success");
+            }
+
+            state.referer = extractData.referer || null;
+            state.chapterTitle = extractData.title || CHAPTER_META.title;
+            state.nextChapterUrl = extractData.next_chapter_url || null;
+            state.prevChapterUrl = extractData.prev_chapter_url || null;
+            state.pages = (extractData.pages || []).map((p) => ({
+                index: p.index,
+                url: p.url,
+                status: "pending",
+                data: null,
+            }));
+            state.completed = 0;
+
+            const container = document.getElementById("reader-pages");
+            container.innerHTML = "";
+            state.pages.forEach((p) => container.appendChild(createPageSlot(p)));
+
+            buildPagePopoverGrid();
+            updateNeighborButtons();
+            updateTranslateStatus();
+            setLayoutMode(state.layout);
+            document.getElementById("reader-end-card").classList.remove("hidden");
+
+            runParallelQueue(token);
+        }
+
+        /* ==============================================================
+           IMMERSIVE SCROLL CHROME + PROGRESS RING + ACTIVE PAGE TRACKER
+           ============================================================== */
+        (function initImmersiveChrome() {
+            let lastY = window.scrollY || 0;
+            let scrollDelta = 0;
+            const ring = document.getElementById("scroll-progress-ring");
+            const topBtn = document.getElementById("btn-scroll-top");
+            const hairline = document.getElementById("reader-hairline");
+            const CIRC = 131.95;
+
+            function onScroll() {
+                const y = window.scrollY || 0;
+                const docH = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+                const pct = Math.min(1, Math.max(0, y / docH));
+
+                if (hairline) hairline.style.width = `${(pct * 100).toFixed(1)}%`;
+                if (ring) ring.style.strokeDashoffset = String((CIRC * (1 - pct)).toFixed(2));
+                if (topBtn) {
+                    const showTop = y > 260;
+                    topBtn.style.opacity = showTop ? "1" : "0";
+                    topBtn.style.pointerEvents = showTop ? "auto" : "none";
+                }
+
+                // Track current visible page in webtoon mode
+                if (state.layout === "webtoon" && state.pages.length) {
+                    const mid = window.innerHeight * 0.4;
+                    const slots = document.querySelectorAll("[id^='page-slot-']");
+                    for (let i = 0; i < slots.length; i++) {
+                        const rect = slots[i].getBoundingClientRect();
+                        if (rect.top <= mid && rect.bottom >= mid) {
+                            if (state.currentPageIdx !== i) {
+                                state.currentPageIdx = i;
+                                updatePageIndicator(i);
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // Auto-hide bars on scroll down, reveal on scroll up
+                const dy = y - lastY;
+                lastY = y;
+                if (y <= 60) {
+                    document.body.classList.remove("chrome-hidden");
+                    scrollDelta = 0;
+                    return;
+                }
+                if ((dy > 0 && scrollDelta < 0) || (dy < 0 && scrollDelta > 0)) {
+                    scrollDelta = 0;
+                }
+                scrollDelta += dy;
+                if (scrollDelta > 28) {
+                    document.body.classList.add("chrome-hidden");
+                    document.getElementById("page-popover").classList.add("hidden");
+                    scrollDelta = 0;
+                } else if (scrollDelta < -18) {
+                    document.body.classList.remove("chrome-hidden");
+                    scrollDelta = 0;
+                }
+            }
+
+            window.addEventListener("scroll", onScroll, { passive: true });
+
+            // Tap empty reading area to toggle floating chrome
+            document.getElementById("reader-canvas").addEventListener("click", (evt) => {
+                if (evt.target.closest("a, button, input, .bubble-box, #reader-end-card")) return;
+                document.getElementById("page-popover").classList.add("hidden");
+                document.body.classList.toggle("chrome-hidden");
+            });
+
+            // Close page popover on outside click
+            document.addEventListener("click", (evt) => {
+                if (!evt.target.closest("#page-popover") && !evt.target.closest("#btn-page-popover")) {
+                    document.getElementById("page-popover").classList.add("hidden");
+                }
+            });
+
+            // Keyboard shortcuts
+            document.addEventListener("keydown", (e) => {
+                if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+                if (e.key === "Escape") closeDrawers();
+                else if (e.key.toLowerCase() === "b") document.body.classList.toggle("chrome-hidden");
+                else if (e.key.toLowerCase() === "v") toggleOriginalView();
+                else if (e.key === "ArrowRight" && state.layout === "manga") changeSinglePage(1);
+                else if (e.key === "ArrowLeft" && state.layout === "manga") changeSinglePage(-1);
+            });
+        })();
+
+        // Apply saved preferences & boot reader immediately
+        setReaderBg(state.bg);
+        setReaderWidth(state.width);
+        bootReader(false);
+    </script>
+</body>
+</html>

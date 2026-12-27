@@ -388,6 +388,17 @@ def series_detail(request, slug):
     last_entry = user_series.reading_entries.order_by('-chapter_number').first()
     last_chapter = last_entry.chapter_number if last_entry else Decimal('0')
 
+    # Chapitres déjà traduits pour cette série (cliquables -> lecteur dédié /translator/read/<id>/)
+    from translator.models import TranslatedChapter
+    translated_chapters = list(
+        TranslatedChapter.objects.filter(
+            user=request.user,
+            series=series,
+            source_mode='url',
+        ).order_by('-chapter_number', '-last_opened_at')[:100]
+    )
+    latest_translated_chapter = translated_chapters[0] if translated_chapters else None
+
     # Historique récent (pagination)
     history = user_series.reading_entries.order_by('-read_at')[:20]
 
@@ -399,6 +410,8 @@ def series_detail(request, slug):
         'last_chapter': last_chapter,
         'next_chapter': user_series.next_chapter_number(last_chapter),
         'next_translate_url': user_series.resolve_next_chapter_url(last_chapter),
+        'translated_chapters': translated_chapters,
+        'latest_translated_chapter': latest_translated_chapter,
         'status_choices': UserSeries.STATUS_CHOICES,
         'score_range': range(1, 11),
         'history': history,

@@ -817,7 +817,7 @@ def raw_bytes_to_data_uri(raw_bytes: bytes) -> Optional[str]:
     return f"data:{mime};base64,{b64}"
 
 
-def decode_image_bytes(raw_bytes: bytes, max_width: int = 1400) -> Tuple[np.ndarray, bool]:
+def decode_image_bytes(raw_bytes: bytes, max_width: int = 1120) -> Tuple[np.ndarray, bool]:
     """Decode raw image bytes into RGB NumPy array. Returns (img_rgb, was_resized)."""
     pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     was_resized = False

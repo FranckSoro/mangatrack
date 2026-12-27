@@ -6,6 +6,7 @@ app_name = 'translator'
 
 urlpatterns = [
     path('', views.translator_home, name='home'),
+    path('read/<int:history_id>/', views.translator_reader, name='reader'),
     path('api/health/', views.api_worker_health, name='api_health'),
     path('api/extract/', views.api_extract_chapter, name='api_extract'),
     path('api/translate-page/', views.api_translate_page, name='api_translate_page'),

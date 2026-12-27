@@ -378,7 +378,13 @@
             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-base-content/5 transition-colors">
                 <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
+                        {% if item.source_url %}
+                        <a href="{% url 'translator:reader' item.id %}" class="font-display font-semibold text-sm sm:text-base truncate max-w-full hover:text-primary transition-colors" title="{{ item.title }}">
+                            {{ item.title }}
+                        </a>
+                        {% else %}
                         <span class="font-display font-semibold text-sm sm:text-base truncate max-w-full" title="{{ item.title }}">{{ item.title }}</span>
+                        {% endif %}
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold uppercase bg-primary/15 text-primary">
                             {{ item.source_lang }} → {{ item.target_lang }}
                         </span>
@@ -387,6 +393,12 @@
                         {% endif %}
                     </div>
                     <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/50">
+                        {% if item.series %}
+                        <a href="{% url 'tracker:series_detail' item.series.slug %}" class="text-base-content/75 hover:text-primary font-medium truncate max-w-[200px]">
+                            📚 {{ item.series.title }}
+                        </a>
+                        <span>•</span>
+                        {% endif %}
                         <span class="font-mono-num">{{ item.pages_count }} planche{{ item.pages_count|pluralize }}</span>
                         <span>•</span>
                         {% if item.source_url %}
@@ -402,12 +414,10 @@
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
                     {% if item.source_url %}
-                    <button
-                        type="button"
-                        onclick="relaunchHistory('{{ item.source_url|escapejs }}', '{{ item.source_lang|escapejs }}', '{{ item.target_lang|escapejs }}', '{{ item.series_id|default:'' }}')"
-                        class="btn btn-xs sm:btn-sm btn-primary rounded-full px-4">
-                        Relancer
-                    </button>
+                    <a href="{% url 'translator:reader' item.id %}"
+                       class="btn btn-xs sm:btn-sm btn-primary rounded-full px-4">
+                        Lire →
+                    </a>
                     {% endif %}
                     <form method="post" action="{% url 'translator:delete_history' item.id %}">
                         {% csrf_token %}
@@ -795,12 +805,20 @@
     }
 
     async function runProgressiveQueue(token) {
-        // Sequential (concurrency = 1) gives 100% of CPU cores to each page in reading order:
-        // Page 1 appears 2-3x faster and pages never starve each other into 504 timeouts!
-        for (let i = 0; i < state.pages.length; i++) {
-            if (token !== state.sessionToken) return;
-            await translateSinglePage(state.pages[i], token);
+        const CONCURRENCY = 3;
+        let cursor = 0;
+        async function worker() {
+            while (cursor < state.pages.length) {
+                if (token !== state.sessionToken) return;
+                const idx = cursor++;
+                await translateSinglePage(state.pages[idx], token);
+            }
         }
+        const workers = [];
+        for (let i = 0; i < Math.min(CONCURRENCY, state.pages.length); i++) {
+            workers.push(worker());
+        }
+        await Promise.all(workers);
     }
 
     function openReaderWorkspace(title, pages) {
@@ -965,6 +983,13 @@
             const data = await resp.json();
             if (!resp.ok) {
                 showError(data.error || "Impossible de scanner ce lien.");
+                return;
+            }
+
+            // Ouvrir proprement dans la page de lecture dédiée (/translator/read/<id>/)
+            if (data.reader_url) {
+                const skipFree = document.getElementById("input-skip-free-text").checked;
+                window.location.href = skipFree ? `${data.reader_url}?skip_free=1` : data.reader_url;
                 return;
             }
 

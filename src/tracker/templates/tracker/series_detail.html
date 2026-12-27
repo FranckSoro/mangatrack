@@ -90,11 +90,18 @@
                 {% endif %}
 
                 <div class="flex flex-wrap justify-center md:justify-start gap-2.5 pt-1">
+                    {% if latest_translated_chapter %}
+                    <a href="{% url 'translator:reader' latest_translated_chapter.id %}"
+                       class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary hover:bg-primary/90 text-white font-semibold text-sm transition-all active:scale-95">
+                        ▶ Lire {% if latest_translated_chapter.chapter_number %}Ch. {{ latest_translated_chapter.chapter_number|format_chapter }}{% else %}dernier chapitre{% endif %}
+                    </a>
+                    {% endif %}
+
                     <button type="button"
                             hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
                             hx-swap="none"
                             hx-disabled-elt="this"
-                            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary hover:bg-primary/90 text-white font-semibold text-sm transition-all active:scale-95 cursor-pointer">
+                            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full {% if latest_translated_chapter %}bg-white/12 hover:bg-white/20 text-white border border-white/20{% else %}bg-primary hover:bg-primary/90 text-white{% endif %} font-semibold text-sm transition-all active:scale-95 cursor-pointer">
                         +1 · Marquer Ch. {{ next_chapter|format_chapter }} lu
                     </button>
 
@@ -137,6 +144,92 @@
                 <p class="whitespace-pre-wrap text-sm text-base-content/80 leading-relaxed">{{ user_series.notes }}</p>
             </div>
             {% endif %}
+
+            <!-- AniVerse-Style Clickable Translated Chapters Section -->
+            <div class="mt-surface rounded-2xl p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5">
+                        <span class="mt-section-bar"></span>
+                        <h2 class="font-display font-bold text-base sm:text-lg">
+                            Chapitres traduits
+                            <span class="ml-1.5 px-2 py-0.5 rounded-full text-xs font-mono-num bg-base-300 text-base-content/75">{{ translated_chapters|length }}</span>
+                        </h2>
+                    </div>
+
+                    {% if translated_chapters %}
+                    <div class="flex items-center gap-2">
+                        <input type="search"
+                               id="series-ch-search"
+                               oninput="filterSeriesChapters(this.value)"
+                               placeholder="Filtrer un chapitre…"
+                               class="input input-bordered input-xs sm:input-sm h-8 w-36 sm:w-48 rounded-full bg-base-200/80 border-base-content/10 text-xs" />
+                        <button type="button"
+                                id="btn-sort-chapters"
+                                onclick="reverseSeriesChapters()"
+                                class="btn btn-xs sm:btn-sm btn-ghost border border-base-content/10 rounded-full text-xs"
+                                title="Inverser l'ordre des chapitres">
+                            ⇅ Ordre
+                        </button>
+                    </div>
+                    {% endif %}
+                </div>
+
+                {% if translated_chapters %}
+                <div id="series-chapters-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
+                    {% for ch in translated_chapters %}
+                    <a href="{% url 'translator:reader' ch.id %}"
+                       data-chapter-search="{{ ch.title|lower }} {{ ch.chapter_number|default:'' }}"
+                       class="series-ch-card group flex items-center gap-3 p-2.5 rounded-xl bg-base-200/60 hover:bg-base-300/80 border border-base-content/8 hover:border-primary/40 transition-all">
+                        <div class="relative w-14 h-20 rounded-lg overflow-hidden bg-base-300 shrink-0 ring-1 ring-base-content/10 flex items-center justify-center">
+                            {% if user_series.series.cover_url %}
+                            <img src="{{ user_series.series.cover_url }}" alt="" class="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300" loading="lazy" />
+                            <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
+                            {% endif %}
+                            <span class="relative z-10 font-mono-num font-extrabold text-sm text-white drop-shadow">
+                                {% if ch.chapter_number %}{{ ch.chapter_number|format_chapter }}{% else %}#{% endif %}
+                            </span>
+                        </div>
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-display font-bold text-sm truncate group-hover:text-primary transition-colors">
+                                    {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:28 }}{% endif %}
+                                </span>
+                                {% if ch.marked_as_read %}
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-400 shrink-0">Lu ✓</span>
+                                {% endif %}
+                            </div>
+                            <p class="text-[11px] text-base-content/55 truncate">{{ ch.source_site|default:"Traduction" }} · {{ ch.pages_count }} planches</p>
+                            <div class="flex items-center gap-2 text-[10px] text-base-content/45">
+                                <span class="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono-num font-bold uppercase">{{ ch.source_lang }} → {{ ch.target_lang }}</span>
+                                <span>{{ ch.last_opened_at|date:"d/m/Y" }}</span>
+                            </div>
+                        </div>
+                    </a>
+                    {% endfor %}
+                </div>
+                <script>
+                    function filterSeriesChapters(q) {
+                        const needle = (q || '').trim().toLowerCase();
+                        document.querySelectorAll('.series-ch-card').forEach((el) => {
+                            const hay = el.dataset.chapterSearch || '';
+                            el.classList.toggle('hidden', needle && !hay.includes(needle));
+                        });
+                    }
+                    function reverseSeriesChapters() {
+                        const grid = document.getElementById('series-chapters-grid');
+                        if (!grid) return;
+                        Array.from(grid.children).reverse().forEach((child) => grid.appendChild(child));
+                    }
+                </script>
+                {% else %}
+                <div class="rounded-xl bg-base-200/40 border border-dashed border-base-content/15 p-6 text-center space-y-2">
+                    <p class="text-sm text-base-content/65">Aucun chapitre traduit lié à cette série pour le moment.</p>
+                    <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}" class="btn btn-xs sm:btn-sm btn-primary rounded-full px-4">
+                        Traduire un chapitre maintenant
+                    </a>
+                </div>
+                {% endif %}
+            </div>
 
             <div id="reading-history-card" class="mt-surface rounded-2xl overflow-hidden">
                 {% include 'tracker/partials/reading_history_card.html' %}

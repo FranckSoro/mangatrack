@@ -169,3 +169,72 @@ class TranslatorAppTests(TestCase):
             self.user_series.resolve_next_chapter_url(),
             'https://asurascans.com/comics/solo-leveling/chapter/27',
         )
+
+    @patch('translator.library_sync.search_anilist_manga')
+    @patch('translator.views.httpx.Client')
+    def test_extract_auto_adds_missing_series_to_library_and_opens_reader(self, mock_client_cls, mock_anilist):
+        mock_anilist.return_value = [
+            {
+                'anilist_id': 987654,
+                'title': 'My Slain Dragon Bride',
+                'alt_title': 'My Slain Dragon Bride',
+                'series_type': 'manhwa',
+                'author': 'Test Author',
+                'total_chapters': 50,
+                'cover_url': 'https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/demo.jpg',
+                'banner_url': 'https://s4.anilist.co/file/anilistcdn/media/manga/banner/demo.jpg',
+                'synopsis': 'A fantasy romance synopsis.',
+                'genres': ['Fantasy', 'Romance'],
+            }
+        ]
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            'title': 'My Slain Dragon Bride - Chapter 25 - Asura Scans',
+            'source_url': 'https://asuracomic.net/series/my-slain-dragon-bride-1a2b3c/chapter/25',
+            'source_site': 'asuracomic.net',
+            'referer': 'https://asuracomic.net/',
+            'chapter_number': 25,
+            'pages_count': 3,
+            'pages': [{'index': 1, 'url': 'https://asuracomic.net/p1.webp'}],
+        }
+        mock_client = mock_client_cls.return_value.__enter__.return_value
+        mock_client.post.return_value = mock_resp
+
+        resp = self.client.post(
+            reverse('translator:api_extract'),
+            data=json.dumps({
+                'url': 'https://asuracomic.net/series/my-slain-dragon-bride-1a2b3c/chapter/25',
+                'source_lang': 'en',
+                'target_lang': 'fr',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertTrue(payload['auto_added_to_library'])
+        self.assertTrue(payload['progress_updated'])
+        self.assertEqual(payload['series_title'], 'My Slain Dragon Bride')
+        self.assertIn('/translator/read/', payload['reader_url'])
+
+        # Série ajoutée automatiquement + enrichie via AniList + Ch. 25 enregistré
+        us = UserSeries.objects.get(user=self.user, series__anilist_id=987654)
+        self.assertEqual(us.series.cover_external_url, 'https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/demo.jpg')
+        self.assertEqual(ReadingEntry.objects.filter(user_series=us, chapter_number=25).count(), 1)
+
+        # Page lecteur dédiée accessible au propriétaire
+        reader_resp = self.client.get(payload['reader_url'])
+        self.assertEqual(reader_resp.status_code, 200)
+        self.assertContains(reader_resp, 'My Slain Dragon Bride')
+        self.assertContains(reader_resp, 'Chapitre 25')
+
+        # Fiche série affiche le chapitre traduit cliquable vers le lecteur
+        detail_resp = self.client.get(reverse('tracker:series_detail', args=[us.series.slug]))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, payload['reader_url'])
+        self.assertContains(detail_resp, 'Chapitres traduits')
+
+        # Autre utilisateur ne peut pas ouvrir ce chapitre privé (404)
+        other = User.objects.create_user(username='other_reader', password='StrongPassword123!')
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(payload['reader_url']).status_code, 404)

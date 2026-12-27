@@ -1,16 +1,20 @@
 from decimal import Decimal, InvalidOperation
 import json
+import os
 import re
 
 import httpx
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from tracker.models import ReadingEntry, Series, UserSeries, format_chapter_value
+from .library_sync import record_chapter_progress, resolve_or_create_user_series
 from .models import TranslatedChapter
 
 
@@ -63,7 +67,10 @@ def _sync_series_bridge(
 
 
 def _worker_url(path: str) -> str:
-    base = getattr(settings, 'TRANSLATOR_SERVICE_URL', 'http://127.0.0.1:8001').rstrip('/')
+    base = (
+        os.getenv('TRANSLATOR_SERVICE_URL')
+        or getattr(settings, 'TRANSLATOR_SERVICE_URL', 'http://127.0.0.1:8001')
+    ).rstrip('/')
     return f"{base}{path}"
 
 
@@ -99,6 +106,57 @@ def translator_home(request):
             'prefill_source': prefill_source,
             'prefill_series_id': prefill_series_id,
             'autostart': autostart,
+            'translator_public_url': getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/'),
+        },
+    )
+
+
+@login_required
+def translator_reader(request, history_id):
+    """
+    Page de lecture dédiée plein écran façon AniVerse (/translator/read/<id>/).
+    Conserve le chapitre au rechargement (F5), affiche les chapitres de la série,
+    la navigation précédent/suivant et le cache navigateur IndexedDB (zéro stockage serveur).
+    """
+    chapter = get_object_or_404(
+        TranslatedChapter.objects.select_related('series'),
+        id=history_id,
+        user=request.user,
+    )
+    if chapter.source_mode != 'url' or not chapter.source_url:
+        messages.info(request, "Ce chapitre provenait d'un import local temporaire. Ré-importez les planches pour le relire.")
+        return redirect('translator:home')
+
+    user_series = None
+    series_chapters = []
+    if chapter.series_id:
+        user_series = (
+            UserSeries.objects.filter(user=request.user, series_id=chapter.series_id)
+            .select_related('series')
+            .first()
+        )
+        series_chapters = list(
+            TranslatedChapter.objects.filter(
+                user=request.user,
+                series_id=chapter.series_id,
+                source_mode='url',
+            ).order_by('-chapter_number', '-last_opened_at')[:100]
+        )
+
+    # Liste des planches récemment extraites (évite un double appel /api/extract après redirection)
+    cached_extract = cache.get(f"mt_extract:{chapter.id}")
+    skip_free = request.GET.get('skip_free', '0') == '1'
+
+    return render(
+        request,
+        'translator/reader.html',
+        {
+            'chapter': chapter,
+            'user_series': user_series,
+            'series_chapters': series_chapters,
+            'chapter_num_display': format_chapter_value(chapter.chapter_number) if chapter.chapter_number is not None else '',
+            'cached_extract_json': json.dumps(cached_extract) if cached_extract else 'null',
+            'skip_free': skip_free,
             'translator_public_url': getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/'),
         },
     )
@@ -176,13 +234,6 @@ def api_extract_chapter(request):
 
     data = resp.json()
 
-    linked_series = None
-    linked_user_series = None
-    if series_id:
-        linked_user_series = UserSeries.objects.filter(user=request.user, series_id=series_id).select_related('series').first()
-        if linked_user_series:
-            linked_series = linked_user_series.series
-
     ch_num_val = data.get('chapter_number')
     ch_decimal = None
     if ch_num_val is not None and str(ch_num_val).strip() != '':
@@ -191,28 +242,55 @@ def api_extract_chapter(request):
         except InvalidOperation:
             ch_decimal = None
 
+    resolved_url = data.get('source_url', url)
+    raw_title = (data.get('title') or 'Chapitre sans titre')[:255]
+
+    # Vérification & synchronisation automatique avec la bibliothèque (ajout auto si absente)
+    linked_user_series, auto_added = resolve_or_create_user_series(
+        user=request.user,
+        chapter_title=raw_title,
+        source_url=resolved_url,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        explicit_series_id=series_id,
+    )
+    linked_series = linked_user_series.series if linked_user_series else None
+
+    progress_updated = False
+    if linked_user_series:
+        _sync_series_bridge(linked_user_series, resolved_url, ch_decimal, source_lang, target_lang)
+        progress_updated = record_chapter_progress(linked_user_series, ch_decimal)
+
     # Sauvegarde légère en BDD : métadonnées uniquement, zéro image
     history_entry, _ = TranslatedChapter.objects.update_or_create(
         user=request.user,
-        source_url=data.get('source_url', url),
+        source_url=resolved_url,
         target_lang=target_lang,
         defaults={
             'series': linked_series,
             'source_mode': 'url',
             'source_site': data.get('source_site', ''),
-            'title': (data.get('title') or 'Chapitre sans titre')[:255],
+            'title': raw_title,
             'chapter_number': ch_decimal,
             'source_lang': source_lang,
             'pages_count': data.get('pages_count', 0),
+            'marked_as_read': bool(linked_user_series and ch_decimal is not None and ch_decimal > 0),
         },
     )
 
-    if linked_user_series:
-        _sync_series_bridge(linked_user_series, data.get('source_url', url), ch_decimal, source_lang, target_lang)
-
     data['history_id'] = history_entry.id
+    data['reader_url'] = reverse('translator:reader', args=[history_entry.id])
     data['source_lang'] = source_lang
     data['target_lang'] = target_lang
+    data['series_id'] = linked_series.id if linked_series else None
+    data['series_slug'] = linked_series.slug if linked_series else None
+    data['series_title'] = linked_series.title if linked_series else None
+    data['auto_added_to_library'] = auto_added
+    data['progress_updated'] = progress_updated
+
+    # Mettre en cache la liste des planches 30 min pour que /translator/read/<id>/ démarre instantanément
+    cache.set(f"mt_extract:{history_entry.id}", data, timeout=1800)
+
     return JsonResponse(data)
 
 
