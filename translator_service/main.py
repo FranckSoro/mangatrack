@@ -113,6 +113,8 @@ class TranslatePageRequest(BaseModel):
     target_lang: str = "fr"
     chapter_title: Optional[str] = None
     chapter_session_id: Optional[str] = None
+    series_synopsis: Optional[str] = None
+    series_genres: Optional[str] = None
     skip_free_text: bool = False
 
 
@@ -123,6 +125,8 @@ def _process_page_bytes(
     chapter_title: Optional[str] = None,
     skip_free_text: bool = False,
     chapter_session_id: Optional[str] = None,
+    series_synopsis: Optional[str] = None,
+    series_genres: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run full manga pipeline on a single page purely in RAM."""
     digest = hashlib.sha256(raw_bytes).hexdigest()
@@ -167,6 +171,8 @@ def _process_page_bytes(
                 target_lang=target_lang,
                 chapter_session_id=chapter_session_id,
                 chapter_title=chapter_title,
+                series_synopsis=series_synopsis,
+                series_genres=series_genres,
             )
             for bubble, tr_text in zip(bubbles, translated_texts):
                 bubble.translated_text = tr_text
@@ -241,12 +247,15 @@ def health():
     from .lama_inpainter import DEFAULT_MODEL_PATH
     lama_ready = DEFAULT_MODEL_PATH.exists()
     detector_ready = DEFAULT_DETECTOR_PATH.exists()
+    groq_configured = bool((os.getenv("GROQ_API_KEY") or "").strip())
+    backend_label = "groq+google_fallback" if groq_configured else os.getenv("TRANSLATOR_BACKEND", "free_google")
     return {
         "status": "ok",
         "bubble_detector": "rtdetr-comic-int8" if detector_ready else "heuristic",
         "ocr_engine": "rapidocr-onnx",
         "inpainter": "lama-onnx" if lama_ready else "opencv",
-        "translator_backend": os.getenv("TRANSLATOR_BACKEND", "free_google"),
+        "translator_backend": backend_label,
+        "groq_configured": groq_configured,
         "supported_languages": SUPPORTED_LANGUAGES,
         "permanent_storage": False,
     }
@@ -283,6 +292,8 @@ async def api_translate_page(
     target_lang: str = Form(default="fr"),
     chapter_title: Optional[str] = Form(default=None),
     chapter_session_id: Optional[str] = Form(default=None),
+    series_synopsis: Optional[str] = Form(default=None),
+    series_genres: Optional[str] = Form(default=None),
     skip_free_text: bool = Form(default=False),
 ):
     content_type = request.headers.get("content-type", "")
@@ -297,6 +308,8 @@ async def api_translate_page(
         tgt_lang = req.target_lang
         ch_title = req.chapter_title
         ch_sess = req.chapter_session_id
+        s_synopsis = req.series_synopsis
+        s_genres = req.series_genres
         skip_free = req.skip_free_text
     else:
         if file is None:
@@ -310,6 +323,8 @@ async def api_translate_page(
         tgt_lang = target_lang
         ch_title = chapter_title
         ch_sess = chapter_session_id
+        s_synopsis = series_synopsis
+        s_genres = series_genres
         skip_free = skip_free_text
 
     try:
@@ -322,6 +337,8 @@ async def api_translate_page(
             ch_title,
             skip_free,
             ch_sess,
+            s_synopsis,
+            s_genres,
         )
     except Exception as exc:
         logger.exception("Page translation error")

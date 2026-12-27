@@ -533,6 +533,8 @@
             sourceLang: "{{ chapter.source_lang|escapejs }}",
             targetLang: "{{ chapter.target_lang|escapejs }}",
             seriesId: "{{ chapter.series_id|default:'' }}",
+            seriesSynopsis: "{{ series_synopsis|escapejs }}",
+            seriesGenres: "{{ series_genres|escapejs }}",
             skipFreeText: {{ skip_free|yesno:"true,false" }},
         };
         const INITIAL_EXTRACT = {{ cached_extract_json|safe }};
@@ -998,6 +1000,8 @@
                             target_lang: CHAPTER_META.targetLang,
                             chapter_title: state.chapterTitle,
                             chapter_session_id: String(CHAPTER_META.historyId),
+                            series_synopsis: CHAPTER_META.seriesSynopsis || null,
+                            series_genres: CHAPTER_META.seriesGenres || null,
                             skip_free_text: state.skipFreeText,
                         }),
                     });

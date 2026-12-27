@@ -129,12 +129,18 @@ def translator_reader(request, history_id):
 
     user_series = None
     series_chapters = []
+    series_synopsis = ''
+    series_genres = ''
     if chapter.series_id:
         user_series = (
             UserSeries.objects.filter(user=request.user, series_id=chapter.series_id)
             .select_related('series')
+            .prefetch_related('series__genres')
             .first()
         )
+        if chapter.series:
+            series_synopsis = (chapter.series.synopsis or '').strip()[:380]
+            series_genres = ', '.join(chapter.series.genres.values_list('name', flat=True)[:6])
         series_chapters = list(
             TranslatedChapter.objects.filter(
                 user=request.user,
@@ -154,6 +160,8 @@ def translator_reader(request, history_id):
             'chapter': chapter,
             'user_series': user_series,
             'series_chapters': series_chapters,
+            'series_synopsis': series_synopsis,
+            'series_genres': series_genres,
             'chapter_num_display': format_chapter_value(chapter.chapter_number) if chapter.chapter_number is not None else '',
             'cached_extract_json': json.dumps(cached_extract) if cached_extract else 'null',
             'skip_free': skip_free,
@@ -371,6 +379,8 @@ def api_translate_page(request):
                         'target_lang': payload.get('target_lang', 'fr'),
                         'chapter_title': payload.get('chapter_title'),
                         'chapter_session_id': payload.get('chapter_session_id'),
+                        'series_synopsis': payload.get('series_synopsis'),
+                        'series_genres': payload.get('series_genres'),
                         'skip_free_text': bool(payload.get('skip_free_text', False)),
                     },
                 )

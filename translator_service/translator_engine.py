@@ -542,12 +542,152 @@ def _translate_via_free_google(texts: List[str], source_lang: str, target_lang: 
         return list(texts)
 
 
+# Per-model circuit-breaker cooldowns (unix timestamps) so depleted Groq free-tier quotas
+# immediately cascade to the next model / Google Translate with zero wasted latency!
+_GROQ_COOLDOWN_UNTIL: Dict[str, float] = {}
+
+
+def _translate_via_groq(
+    texts: List[str],
+    source_lang: str,
+    target_lang: str,
+    chapter_title: Optional[str] = None,
+    series_synopsis: Optional[str] = None,
+    series_genres: Optional[str] = None,
+    history: Optional[List[Tuple[str, str]]] = None,
+) -> Optional[List[str]]:
+    """
+    Contextual scantrad-grade LLM translation via Groq Free Tier with automatic multi-model cascade:
+      1. llama-3.3-70b-versatile (top literary/comic nuance)
+      2. llama-3.1-8b-instant    (separate 14,400 RPD free quota)
+    Returns None whenever GROQ_API_KEY is absent, quota/rate-limit (429) is exhausted, or any error occurs,
+    so the caller seamlessly falls back to free Google Translate with zero downtime.
+    """
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if not api_key:
+        return None
+
+    primary_model = (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b").strip()
+    fallback_models_raw = os.getenv(
+        "GROQ_FALLBACK_MODELS",
+        "qwen/qwen3.8-27b",
+    )
+    models = [primary_model]
+    for m in fallback_models_raw.split(","):
+        m = m.strip()
+        if m and m not in models:
+            models.append(m)
+
+    target_name = SUPPORTED_LANGUAGES.get(target_lang, target_lang)
+    meta_lines = []
+    if chapter_title:
+        meta_lines.append(f"Œuvre / Chapitre : {chapter_title[:160]}")
+    if series_genres:
+        meta_lines.append(f"Genres : {series_genres[:140]}")
+    if series_synopsis:
+        clean_syn = re.sub(r"\s+", " ", series_synopsis).strip()[:380]
+        if clean_syn:
+            meta_lines.append(f"Synopsis : {clean_syn}")
+    meta_block = ("\n".join(meta_lines) + "\n") if meta_lines else ""
+
+    history_block = ""
+    if history:
+        recent = "\n".join(f"- {s} => {t}" for s, t in history[-10:])
+        history_block = (
+            "\nBulles précédentes du chapitre (respecte exactement le même registre, "
+            "tutoiement/vouvoiement, genre des personnages et noms propres) :\n"
+            f"{recent}\n"
+        )
+
+    numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
+    system_prompt = (
+        f"Tu es un traducteur professionnel de scantrad manga/manhwa/webtoon vers le {target_name}. "
+        "Règles impératives :\n"
+        "1. Traduis en français naturel, fluide et idiomatique de BD (jamais mot à mot), concis pour tenir dans une bulle.\n"
+        "2. Adapte le registre à la scène (vouvoiement noble/respectueux, tutoiement entre proches/rivaux, cris percutants).\n"
+        "3. Ne traduis JAMAIS les noms propres de personnages (ex. Baltern, Theo, Ferda) et garde la cohérence du chapitre.\n"
+        "4. Si deux bulles consécutives forment une phrase coupée, traduis-les ensemble mentalement pour un français naturel, "
+        "puis répartis la traduction sur les deux entrées correspondantes.\n"
+        "5. Si l'OCR a légèrement écorché un mot source, corrige-le grâce au contexte de l'histoire.\n"
+        f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": [...]}} avec EXACTEMENT {len(texts)} chaînes dans le même ordre."
+    )
+    user_prompt = f"{meta_block}{history_block}\nBulles de la planche ({source_lang}) :\n{numbered}"
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    now = time.time()
+    for model_name in models:
+        if now < _GROQ_COOLDOWN_UNTIL.get(model_name, 0.0):
+            continue
+        try:
+            payload = {
+                "model": model_name,
+                "temperature": 0.25,
+                "max_completion_tokens": 1400,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if "gpt-oss" in model_name:
+                payload["reasoning_effort"] = "low"
+            with httpx.Client(timeout=20.0, headers=headers) as client:
+                resp = client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json=payload,
+                )
+
+            if resp.status_code == 429:
+                body_low = resp.text.lower()
+                # Daily quota (TPD/RPD) -> cool down 15 min; short burst RPM/TPM -> cool down 45s
+                is_daily = any(k in body_low for k in ("per day", "tpd", "rpd", "daily"))
+                cooldown = 900.0 if is_daily else 45.0
+                _GROQ_COOLDOWN_UNTIL[model_name] = time.time() + cooldown
+                logger.warning("Groq model '%s' hit 429 (%s); cooling down %.0fs and cascading.", model_name, "daily" if is_daily else "burst", cooldown)
+                continue
+
+            if resp.status_code in (401, 403):
+                _GROQ_COOLDOWN_UNTIL[model_name] = time.time() + 1800.0
+                logger.warning("Groq auth error %s on '%s'; falling back to Google Translate.", resp.status_code, model_name)
+                return None
+
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"]
+            # Strip optional <think>...</think> reasoning prefix if a reasoning model emits one
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+            parsed = json.loads(content)
+            results = parsed.get("translations")
+            if isinstance(results, list) and len(results) == len(texts):
+                cleaned = [
+                    str(r)
+                    .replace("\u202f", "\u00a0")  # Narrow NBSP -> standard NBSP (supported by ComicNeue TTF!)
+                    .replace("\u2011", "-")       # Non-breaking hyphen -> ASCII hyphen
+                    .replace("\u2019", "'")       # Curly apostrophe -> clean comic apostrophe
+                    .strip()
+                    for r in results
+                ]
+                if all(cleaned):
+                    return cleaned
+            logger.warning("Groq '%s' returned mismatched translation count (%s vs %s).", model_name, len(results) if isinstance(results, list) else type(results), len(texts))
+        except Exception as exc:
+            logger.warning("Groq '%s' error (%s); trying next fallback.", model_name, exc)
+            continue
+
+    return None
+
+
 def translate_bubbles(
     raw_texts: List[str],
     source_lang: str = "auto",
     target_lang: str = "fr",
     chapter_session_id: Optional[str] = None,
     chapter_title: Optional[str] = None,
+    series_synopsis: Optional[str] = None,
+    series_genres: Optional[str] = None,
 ) -> Tuple[str, List[str]]:
     """
     Detect language, repair OCR-glued words, translate with chapter-level context/continuity
@@ -582,8 +722,9 @@ def translate_bubbles(
     ):
         return detected_lang, normalized
 
-    backend = os.getenv("TRANSLATOR_BACKEND", "free_google").lower().strip()
-    translated: List[str]
+    backend = os.getenv("TRANSLATOR_BACKEND", "auto").lower().strip()
+    translated: Optional[List[str]] = None
+    used_llm = False
 
     try:
         if backend == "ollama":
@@ -594,18 +735,34 @@ def translate_bubbles(
                 chapter_title=chapter_title,
                 history=prev_history,
             )
+            used_llm = True
         elif backend == "libretranslate":
             translated = _translate_via_libretranslate(normalized, detected_lang, target_lang)
         else:
-            # Translate all bubbles of the page together with chapter context anchor
-            translated = _translate_via_free_google(normalized, detected_lang, target_lang)
+            # Primary (when GROQ_API_KEY is configured): contextual Groq LLM (70B -> 8B)
+            # Automatic zero-downtime fallback to free Google Translate whenever quota is exhausted!
+            if backend in ("auto", "groq", "free_google") and (os.getenv("GROQ_API_KEY") or "").strip():
+                translated = _translate_via_groq(
+                    normalized,
+                    detected_lang,
+                    target_lang,
+                    chapter_title=chapter_title,
+                    series_synopsis=series_synopsis,
+                    series_genres=series_genres,
+                    history=prev_history,
+                )
+                if translated is not None:
+                    used_llm = True
+            if translated is None:
+                translated = _translate_via_free_google(normalized, detected_lang, target_lang)
     except Exception as exc:
         logger.warning("Primary backend '%s' failed (%s); falling back to free_google.", backend, exc)
         translated = _translate_via_free_google(normalized, detected_lang, target_lang)
+        used_llm = False
 
     # Safety retry: if a short/ALL-CAPS English word (e.g. "SPEAK.", "VICTORY") came back
-    # untranslated verbatim from batch MT, retry it individually in lowercase with explicit sl=en!
-    if target_lang.split("-")[0] != "en":
+    # untranslated verbatim from MT, retry it individually in lowercase with explicit sl=en!
+    if not used_llm and target_lang.split("-")[0] != "en":
         retry_indices = []
         retry_queries = []
         for idx, (src_t, tr_t) in enumerate(zip(normalized, translated)):
