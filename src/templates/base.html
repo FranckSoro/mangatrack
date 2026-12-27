@@ -60,11 +60,11 @@
     {% block extra_head %}{% endblock %}
 </head>
 
-<body class="bg-base-200 text-base-content min-h-screen flex flex-col selection:bg-primary/30 selection:text-white"
+<body class="bg-base-200 text-base-content min-h-screen max-w-full overflow-x-clip flex flex-col selection:bg-primary/30 selection:text-white"
       hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
 
     <!-- Toast Container -->
-    <div id="toast-container" class="fixed top-20 right-4 z-[100] flex flex-col gap-2 max-w-sm"></div>
+    <div id="toast-container" class="fixed top-20 right-4 z-[100] flex flex-col gap-2 max-w-[calc(100vw-2rem)] sm:max-w-sm overflow-hidden pointer-events-none"></div>
 
     <!-- Sticky Glassmorphism Topbar (No 256px Sidebar — 100% Width for Covers & Reader) -->
     <header id="mt-main-header" class="sticky top-0 z-40 mt-topbar">
@@ -177,7 +177,7 @@
                         {% endif %}
                         </span>
                     </button>
-                    <div id="notifications-dropdown-content" class="absolute right-0 top-full mt-2"></div>
+                    <div id="notifications-dropdown-content" class="absolute right-0 top-full mt-2 max-w-[calc(100vw-1.5rem)]"></div>
                 </div>
 
                 <!-- User Profile Dropdown -->
@@ -236,7 +236,7 @@
     {% endif %}
 
     <!-- Main Full-Width Container -->
-    <main class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 md:pb-12">
+    <main class="flex-1 w-full min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 md:pb-12">
         {% block content %}{% endblock %}
     </main>
 
@@ -260,39 +260,39 @@
 
     <!-- Floating Mobile Pill Dock (AniVerse / RimuComics Pattern) -->
     {% if user.is_authenticated %}
-    <nav id="mt-mobile-dock" class="md:hidden fixed bottom-4 inset-x-4 z-50 flex justify-center pointer-events-none" aria-label="Navigation mobile">
+    <nav id="mt-mobile-dock" class="md:hidden fixed bottom-4 inset-x-3 z-50 flex justify-center pointer-events-none" aria-label="Navigation mobile">
         {% with url_name=request.resolver_match.url_name app_name=request.resolver_match.app_name %}
-        <div class="pointer-events-auto mt-dock rounded-full px-2.5 py-2 flex items-center gap-1">
+        <div class="pointer-events-auto mt-dock rounded-full px-2 py-1.5 flex items-center gap-1 max-w-full">
             <a href="{% url 'tracker:dashboard' %}"
-               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'dashboard' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if url_name == 'dashboard' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
                aria-label="Accueil">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path>
                 </svg>
             </a>
             <a href="{% url 'tracker:library' %}"
-               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'library' or url_name == 'series_detail' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if url_name == 'library' or url_name == 'series_detail' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
                aria-label="Bibliothèque">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
                 </svg>
             </a>
             <a href="{% url 'translator:home' %}"
-               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if app_name == 'translator' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if app_name == 'translator' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
                aria-label="Traducteur">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
                 </svg>
             </a>
             <a href="{% url 'tracker:reading_history_global' %}"
-               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'reading_history_global' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if url_name == 'reading_history_global' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
                aria-label="Historique">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                 </svg>
             </a>
             <a href="{% url 'tracker:profile' %}"
-               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'profile' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if url_name == 'profile' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
                aria-label="Profil">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
@@ -353,7 +353,7 @@
                               type === 'error' ? 'alert-error' :
                               type === 'warning' ? 'alert-warning' : 'alert-info';
 
-            toast.className = `alert ${alertClass} shadow-2xl rounded-2xl text-sm toast-enter`;
+            toast.className = `pointer-events-auto alert ${alertClass} shadow-2xl rounded-2xl text-sm toast-enter`;
             toast.innerHTML = `
                 <span>${message}</span>
                 <button onclick="this.parentElement.remove()" class="btn btn-xs btn-ghost btn-circle">✕</button>

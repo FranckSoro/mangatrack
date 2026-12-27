@@ -127,7 +127,7 @@
                 Collez le lien d'un chapitre (EN, KO, JA, ZH…) : détection des bulles, nettoyage neural et lettrage BD en temps réel — <span class="text-base-content/85 font-medium">zéro image stockée</span>.
             </p>
         </div>
-        <div id="worker-status-badge" class="badge badge-ghost gap-2 py-3 px-3.5 text-xs rounded-full border border-base-content/10 whitespace-nowrap shrink-0">
+        <div id="worker-status-badge" class="badge badge-ghost gap-2 py-3 px-3.5 text-xs rounded-full border border-base-content/10 max-w-full self-start sm:self-auto shrink-0">
             <span class="loading loading-spinner loading-xs"></span>
             Vérification du moteur…
         </div>
@@ -270,9 +270,9 @@
     </div>
 
     <!-- Progressive Immersive Reader Workspace -->
-    <section id="reader-workspace" class="hidden space-y-4">
+    <section id="reader-workspace" class="hidden space-y-4 w-full min-w-0">
         <!-- Sticky Glass Reader Controls -->
-        <div id="reader-controls-bar" class="sticky top-[4.25rem] z-30 mt-dock rounded-2xl p-4 space-y-3">
+        <div id="reader-controls-bar" class="sticky top-[4.25rem] z-30 mt-dock rounded-2xl p-4 space-y-3 max-w-full">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="min-w-0">
                     <h2 id="reader-title" class="font-display font-bold text-base sm:text-lg truncate">Chapitre</h2>
@@ -378,7 +378,7 @@
             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-base-content/5 transition-colors">
                 <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
-                        <span class="font-display font-semibold text-sm sm:text-base truncate" title="{{ item.title }}">{{ item.title }}</span>
+                        <span class="font-display font-semibold text-sm sm:text-base truncate max-w-full" title="{{ item.title }}">{{ item.title }}</span>
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold uppercase bg-primary/15 text-primary">
                             {{ item.source_lang }} → {{ item.target_lang }}
                         </span>
@@ -471,9 +471,9 @@
                 return;
             }
         } catch (e) {}
-        badge.className = "badge badge-warning gap-2 py-3 px-3 text-xs";
-        badge.title = "Lancez : uvicorn translator_service.main:app --port 8001";
-        badge.innerHTML = "● Moteur hors ligne (lancez translator_service)";
+        badge.className = "badge badge-warning gap-2 py-3 px-3 text-xs max-w-full";
+        badge.title = "Le moteur de traduction est temporairement indisponible";
+        badge.innerHTML = "● Moteur hors ligne";
     }
     checkWorkerHealth();
 
