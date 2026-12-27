@@ -1,180 +1,184 @@
 {% extends 'base.html' %}
+{% load tracker_extras %}
 
-{% block title %}{{ user_series.series.title }} - MangaTrack{% endblock %}
+{% block title %}{{ user_series.series.title }} — MangaTrack{% endblock %}
 
 {% block content %}
-<div class="space-y-6">
-    <!-- Back Button -->
-    <a href="{% url 'tracker:library' %}" class="btn btn-ghost gap-2">
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
-        </svg>
-        Retour à la bibliothèque
-    </a>
+<div class="space-y-6 fade-in">
+    <!-- Breadcrumb / Back -->
+    <div class="flex items-center justify-between gap-2">
+        <a href="{% url 'tracker:library' %}" class="inline-flex items-center gap-1.5 text-sm font-medium text-base-content/65 hover:text-primary transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+            </svg>
+            Bibliothèque
+        </a>
+        <div class="flex items-center gap-1.5">
+            {% if user_series.series.created_by == user or user.is_superuser %}
+            <a href="{% url 'tracker:edit_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost rounded-full">
+                Modifier série
+            </a>
+            {% endif %}
+            <a href="{% url 'tracker:edit_user_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost rounded-full">
+                Options & URL
+            </a>
+            <a href="{% url 'tracker:delete_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost text-error hover:bg-error/10 rounded-full">
+                Supprimer
+            </a>
+        </div>
+    </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Main Content -->
-        <div class="lg:col-span-2 space-y-6">
-            <!-- Series Info Card -->
-            <div class="card bg-base-100 shadow-xl">
-                <div class="card-body">
-                    <!-- Header -->
-                    <div class="flex flex-col gap-4 mb-6">
-                        <div class="flex-1 min-w-0">
-                            <h1 class="text-2xl sm:text-3xl font-bold mb-2 line-clamp-2 leading-tight" title="{{ user_series.series.title }}">{{ user_series.series.title }}</h1>
-                            <p class="text-base-content/70 truncate text-sm sm:text-base">{{ user_series.series.author }}</p>
-                        </div>
-                        <div class="flex flex-wrap gap-2">
-                            <a href="{% url 'tracker:edit_series' user_series.series.slug %}" class="btn btn-sm btn-ghost gap-2 flex-1 sm:flex-none min-w-[120px]">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                                </svg>
-                                <span class="hidden sm:inline">Modifier la série</span>
-                                <span class="sm:hidden">Série</span>
-                            </a>
-                            <a href="{% url 'tracker:edit_user_series' user_series.series.slug %}" class="btn btn-sm btn-ghost gap-2 flex-1 sm:flex-none min-w-[120px]">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
-                                </svg>
-                                <span class="hidden sm:inline">Modifier la bibliothèque</span>
-                                <span class="sm:hidden">Bibliothèque</span>
-                            </a>
-                            <a href="{% url 'tracker:delete_series' user_series.series.slug %}" class="btn btn-sm btn-ghost text-error gap-2 flex-1 sm:flex-none min-w-[100px]">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-                                </svg>
-                                <span class="hidden sm:inline">Supprimer</span>
-                                <span class="sm:hidden">Supprimer</span>
-                            </a>
-                        </div>
-                    </div>
+    <!-- Cinematic Series Hero (Banner/Blurred Cover + 2:3 Poster + 1-Click Status/Score/Translate) -->
+    <section class="relative rounded-2xl overflow-hidden border border-base-content/10 bg-base-100 shadow-2xl">
+        {% if user_series.series.banner_url %}
+        <div class="absolute inset-0">
+            <img src="{{ user_series.series.banner_url }}" alt="" class="w-full h-full object-cover opacity-35" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/45"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        </div>
+        {% elif user_series.series.cover_url %}
+        <div class="absolute inset-0">
+            <img src="{{ user_series.series.cover_url }}" alt="" class="w-full h-full object-cover scale-110 blur-2xl opacity-30" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/55"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        </div>
+        {% else %}
+        <div class="absolute inset-0 bg-[#121215]"></div>
+        {% endif %}
 
-                    <!-- Badges -->
-                    <div class="flex flex-wrap gap-2 mb-6">
-                        <div class="badge badge-lg
-                            {% if user_series.status == 'en_cours' %}badge-info
-                            {% elif user_series.status == 'termine' %}badge-success
-                            {% elif user_series.status == 'pause' %}badge-warning
-                            {% else %}badge-error{% endif %}
-                            gap-1">
-                            {% if user_series.status == 'en_cours' %}
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
-                                </svg>
-                            {% elif user_series.status == 'termine' %}
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                                </svg>
-                            {% elif user_series.status == 'pause' %}
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                                </svg>
-                            {% else %}
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
-                                </svg>
-                            {% endif %}
-                            {{ user_series.get_status_display }}
-                        </div>
+        <div class="relative z-10 p-6 sm:p-8 flex flex-col md:flex-row items-center md:items-end gap-6 lg:gap-8 text-white">
+            <!-- Poster 2:3 -->
+            <div class="w-44 sm:w-52 shrink-0 aspect-[2/3] rounded-xl overflow-hidden ring-1 ring-white/15 shadow-2xl bg-base-300">
+                {% if user_series.series.cover_url %}
+                <img src="{{ user_series.series.cover_url }}" alt="{{ user_series.series.title }}" class="w-full h-full object-cover" />
+                {% else %}
+                <div class="w-full h-full flex items-center justify-center text-6xl opacity-40">📚</div>
+                {% endif %}
+            </div>
 
-                        {% include 'tracker/partials/favorite_button_detail.html' %}
-
-                        {% if user_series.score %}
-                        <div class="badge badge-lg badge-primary gap-1">
-                            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path>
-                            </svg>
-                            {{ user_series.score }}/10
-                        </div>
-                        {% endif %}
-
-                        <div class="badge badge-lg badge-outline">{{ user_series.series.get_series_type_display }}</div>
-                    </div>
-
-                    <!-- Cover -->
-                    {% if user_series.series.cover %}
-                    <div class="relative rounded-xl overflow-hidden mb-6 shadow-lg">
-                        <img
-                            src="{{ user_series.series.cover_url }}"
-                            alt="{{ user_series.series.title }}"
-                            class="w-full max-h-96 object-contain mx-auto"
-                            loading="lazy"
-                        />
-                    </div>
+            <!-- Info + 1-Click Controls -->
+            <div class="flex-1 min-w-0 text-center md:text-left space-y-4">
+                <div class="flex flex-wrap items-center justify-center md:justify-start gap-2">
+                    <span class="px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-white/10 text-white/90">
+                        {{ user_series.series.get_series_type_display }}
+                    </span>
+                    {% if user_series.series.total_chapters %}
+                    <span class="px-2.5 py-1 rounded-full text-xs font-mono-num bg-white/10 text-white/85">
+                        {{ user_series.series.total_chapters }} chapitres
+                    </span>
                     {% endif %}
+                </div>
 
-                    <!-- Genres -->
-                    {% if user_series.series.genres.exists %}
-                    <div class="mb-6">
-                        <h3 class="font-semibold mb-3">Genres</h3>
-                        <div class="flex flex-wrap gap-2">
-                            {% for genre in user_series.series.genres.all %}
-                            <div class="badge badge-outline">{{ genre.name }}</div>
-                            {% endfor %}
-                        </div>
-                    </div>
-                    {% endif %}
+                <div>
+                    <h1 class="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-tight text-white">
+                        {{ user_series.series.title }}
+                    </h1>
+                    <p class="text-sm text-white/65 mt-1">{{ user_series.series.author|default:"Auteur inconnu" }}</p>
+                </div>
 
-                    <!-- Notes -->
-                    {% if user_series.notes %}
-                    <div class="p-4 bg-base-200 rounded-xl">
-                        <h3 class="font-semibold mb-2 flex items-center gap-2">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
-                            </svg>
-                            Vos notes
-                        </h3>
-                        <p class="whitespace-pre-wrap text-base-content/80">{{ user_series.notes }}</p>
-                    </div>
+                <!-- Inline 1-Click Status & Score (HTMX) -->
+                {% include 'tracker/partials/series_quick_meta.html' %}
+
+                {% if user_series.series.genres.exists %}
+                <div class="flex flex-wrap justify-center md:justify-start gap-1.5">
+                    {% for genre in user_series.series.genres.all %}
+                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/8 text-white/80 border border-white/10">
+                        {{ genre.name }}
+                    </span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                <div class="flex flex-wrap justify-center md:justify-start gap-2.5 pt-1">
+                    <button type="button"
+                            hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
+                            hx-swap="none"
+                            hx-disabled-elt="this"
+                            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary hover:bg-primary/90 text-white font-semibold text-sm transition-all active:scale-95 cursor-pointer">
+                        +1 · Marquer Ch. {{ next_chapter|format_chapter }} lu
+                    </button>
+
+                    {% if next_translate_url %}
+                    <a href="{% url 'translator:home' %}?url={{ next_translate_url|urlencode }}&source={{ user_series.preferred_source_lang }}&target={{ user_series.preferred_target_lang }}&series_id={{ user_series.series.id }}&autostart=1"
+                       class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#09090B] hover:bg-white/90 font-semibold text-sm transition-all active:scale-95">
+                        Traduire Ch. {{ next_chapter|format_chapter }} →
+                    </a>
+                    {% else %}
+                    <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}"
+                       class="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 font-medium text-sm backdrop-blur-md transition-all">
+                        Ouvrir dans le Traducteur
+                    </a>
                     {% endif %}
                 </div>
             </div>
+        </div>
+    </section>
 
-            <!-- Reading History -->
-            <div id="reading-history-card" class="card bg-base-100 shadow-xl">
+    <!-- 2-Column Body -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Left (8 cols): Synopsis + Notes + Chapter History -->
+        <div class="lg:col-span-8 space-y-6">
+            {% if user_series.series.synopsis %}
+            <div class="mt-surface rounded-2xl p-5 space-y-2">
+                <h2 class="font-display font-bold text-base flex items-center gap-2">
+                    <span class="mt-section-bar"></span>
+                    Synopsis
+                </h2>
+                <p class="whitespace-pre-line text-sm text-base-content/75 leading-relaxed">{{ user_series.series.synopsis }}</p>
+            </div>
+            {% endif %}
+
+            {% if user_series.notes %}
+            <div class="mt-surface rounded-2xl p-5 space-y-2">
+                <h2 class="font-display font-bold text-base flex items-center gap-2">
+                    <span class="mt-section-bar"></span>
+                    Notes personnelles
+                </h2>
+                <p class="whitespace-pre-wrap text-sm text-base-content/80 leading-relaxed">{{ user_series.notes }}</p>
+            </div>
+            {% endif %}
+
+            <div id="reading-history-card" class="mt-surface rounded-2xl overflow-hidden">
                 {% include 'tracker/partials/reading_history_card.html' %}
             </div>
         </div>
 
-        <!-- Sidebar -->
-        <div class="space-y-6">
-            <div id="progression-card" class="card bg-gradient-to-br from-primary to-secondary shadow-xl text-white">
+        <!-- Right (4 cols): Progression + Add Chapter + Infos -->
+        <div class="lg:col-span-4 space-y-5">
+            <div id="progression-card" class="mt-surface rounded-2xl overflow-hidden border-l-4 border-l-primary">
                 {% include 'tracker/partials/progression_card.html' %}
             </div>
 
-            <div id="add-chapter-card" class="card bg-base-100 shadow-xl">
+            <div id="add-chapter-card" class="mt-surface rounded-2xl overflow-hidden">
                 {% include 'tracker/partials/add_chapter_card.html' %}
             </div>
 
-            <!-- Series Info Card -->
-            <div class="card bg-base-100 shadow-xl">
-                <div class="card-body">
-                    <h3 class="card-title text-xl mb-4 flex items-center gap-2">
-                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                        </svg>
-                        Informations
-                    </h3>
-
-                    <div class="space-y-4">
-                        <div class="flex justify-between items-center py-2 border-b border-base-200">
-                            <span class="text-base-content/70">Type</span>
-                            <span class="font-medium">{{ user_series.series.get_series_type_display }}</span>
-                        </div>
-                        <div class="flex justify-between items-center py-2 border-b border-base-200">
-                            <span class="text-base-content/70">Auteur</span>
-                            <span class="font-medium">{{ user_series.series.author }}</span>
-                        </div>
-                        <div class="flex justify-between items-center py-2 border-b border-base-200">
-                            <span class="text-base-content/70">Ajoutée le</span>
-                            <span class="font-medium">{{ user_series.added_at|date:"d/m/Y" }}</span>
-                        </div>
-                        <div class="flex justify-between items-center py-2">
-                            <span class="text-base-content/70">Chapitres lus</span>
-                            <span class="font-medium">{{ user_series.total_chapters_read }}</span>
-                        </div>
+            <div class="mt-surface rounded-2xl p-5 space-y-3">
+                <h3 class="font-display font-bold text-base">Informations</h3>
+                <dl class="divide-y divide-base-content/8 text-sm">
+                    <div class="py-2.5 flex justify-between gap-2">
+                        <dt class="text-base-content/55">Format</dt>
+                        <dd class="font-medium">{{ user_series.series.get_series_type_display }}</dd>
                     </div>
-                </div>
+                    <div class="py-2.5 flex justify-between gap-2">
+                        <dt class="text-base-content/55">Auteur</dt>
+                        <dd class="font-medium truncate max-w-[180px]">{{ user_series.series.author|default:"—" }}</dd>
+                    </div>
+                    <div class="py-2.5 flex justify-between gap-2">
+                        <dt class="text-base-content/55">Ajoutée le</dt>
+                        <dd class="font-mono-num">{{ user_series.added_at|date:"d/m/Y" }}</dd>
+                    </div>
+                    <div class="py-2.5 flex justify-between gap-2">
+                        <dt class="text-base-content/55">Entrées journal</dt>
+                        <dd class="font-mono-num font-bold text-primary">{{ user_series.total_chapters_read }}</dd>
+                    </div>
+                    {% if user_series.source_url_template %}
+                    <div class="py-2.5 space-y-1">
+                        <dt class="text-base-content/55 text-xs">Pont Traducteur actif</dt>
+                        <dd class="font-mono-num text-[11px] text-emerald-400 break-all">{{ user_series.source_url_template }}</dd>
+                    </div>
+                    {% endif %}
+                </dl>
             </div>
         </div>
     </div>

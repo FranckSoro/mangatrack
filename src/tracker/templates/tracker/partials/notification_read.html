@@ -1,0 +1,32 @@
+{% load custom_filters %}
+<div class="card bg-base-100 shadow-sm border border-base-200 transition-all" id="notification-{{ notification.id }}">
+    <div class="card-body p-4 flex-row items-center gap-4">
+        <div class="flex-1">
+            <div class="flex items-center gap-2 mb-1">
+                {% if notification.category == 'CHAPTER_UPDATE' %}
+                    <span class="badge badge-primary badge-sm">Chapitre</span>
+                {% else %}
+                    <span class="badge badge-ghost badge-sm">Système</span>
+                {% endif %}
+                <span class="text-xs opacity-50">{{ notification.created_at|timesdelta }}</span>
+            </div>
+            <p class="text-sm opacity-70">
+                {{ notification.message }}
+            </p>
+        </div>
+
+        <div class="flex items-center gap-2">
+            {% if notification.target_url %}
+                <a href="{{ notification.target_url }}" class="btn btn-xs btn-outline btn-primary">Voir</a>
+            {% endif %}
+        </div>
+    </div>
+</div>
+<span id="notification-badge-wrapper" hx-swap-oob="outerHTML">
+{% if unread_count > 0 %}
+    <span id="notification-badge"
+          class="absolute top-1 right-1 w-4 h-4 bg-primary text-white text-[10px] flex items-center justify-center rounded-full font-bold border-2 border-base-100 z-10">
+        {{ unread_count }}
+    </span>
+{% endif %}
+</span>

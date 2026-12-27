@@ -1,0 +1,15 @@
+from django.urls import path
+
+from . import views
+
+app_name = 'translator'
+
+urlpatterns = [
+    path('', views.translator_home, name='home'),
+    path('api/health/', views.api_worker_health, name='api_health'),
+    path('api/extract/', views.api_extract_chapter, name='api_extract'),
+    path('api/translate-page/', views.api_translate_page, name='api_translate_page'),
+    path('api/record-upload/', views.api_record_upload_history, name='api_record_upload'),
+    path('history/<int:history_id>/mark-read/', views.mark_translated_as_read, name='mark_as_read'),
+    path('history/<int:history_id>/delete/', views.delete_translated_chapter, name='delete_history'),
+]

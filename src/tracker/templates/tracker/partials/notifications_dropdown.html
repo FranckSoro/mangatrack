@@ -1,0 +1,48 @@
+{% load custom_filters %}
+<div class="dropdown-content z-[60] w-80 sm:w-96 mt-surface shadow-2xl rounded-2xl p-2 fade-in">
+    <div class="flex items-center justify-between px-3 py-2 border-b border-base-content/10 mb-1.5">
+        <span class="font-display font-bold text-sm">Notifications</span>
+        <a href="{% url 'tracker:notifications_list' %}" class="text-xs font-medium text-primary hover:underline">Voir tout</a>
+    </div>
+
+    <div class="space-y-1 max-h-[380px] overflow-y-auto no-scrollbar">
+        {% for notification in notifications %}
+            <div class="p-3 rounded-xl hover:bg-base-content/5 transition-colors relative {% if not notification.is_read %}bg-primary/10 border-l-2 border-primary{% else %}border-l-2 border-transparent{% endif %}">
+                <div class="flex justify-between items-center mb-1">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider {% if not notification.is_read %}text-primary{% else %}text-base-content/50{% endif %}">
+                        {% if notification.category == 'CHAPTER_UPDATE' %}Chapitre{% else %}Système{% endif %}
+                    </span>
+                    <span class="text-[11px] text-base-content/45">{{ notification.created_at|timesdelta }}</span>
+                </div>
+                <p class="text-xs text-base-content/85 line-clamp-2 mb-2">{{ notification.message }}</p>
+                <div class="flex justify-end gap-1.5">
+                    {% if notification.target_url %}
+                        <a href="{{ notification.target_url }}" class="btn btn-xs btn-ghost text-primary rounded-full">Voir</a>
+                    {% endif %}
+                    {% if not notification.is_read %}
+                        <button hx-post="{% url 'tracker:mark_notification_read' notification.id %}?source=dropdown"
+                                hx-target="#notifications-dropdown-content"
+                                hx-swap="innerHTML"
+                                class="btn btn-xs btn-ghost rounded-full">
+                            Lu
+                        </button>
+                    {% endif %}
+                </div>
+            </div>
+        {% empty %}
+            <div class="p-6 text-center text-xs text-base-content/50">
+                Aucune notification pour le moment.
+            </div>
+        {% endfor %}
+    </div>
+</div>
+{% if update_badge_oob %}
+<span id="notification-badge-wrapper" hx-swap-oob="outerHTML">
+{% if unread_count > 0 %}
+    <span id="notification-badge"
+          class="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 bg-accent text-white text-[10px] font-mono-num flex items-center justify-center rounded-full font-bold ring-2 ring-base-200 z-10">
+        {{ unread_count }}
+    </span>
+{% endif %}
+</span>
+{% endif %}

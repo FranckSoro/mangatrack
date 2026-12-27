@@ -1,227 +1,303 @@
 {% extends 'base.html' %}
+{% load tracker_extras %}
 
-{% block title %}Dashboard - MangaTrack{% endblock %}
-{% block page_title %}Dashboard{% endblock %}
+{% block title %}Accueil — MangaTrack{% endblock %}
 
 {% block content %}
-<div class="space-y-8">
-    <!-- Welcome Section -->
-    <div class="fade-in">
-        <h2 class="text-2xl sm:text-3xl lg:text-4xl font-bold mb-2">
-            Bonjour, <span class="gradient-text">{{ user.username }}</span> 👋
-        </h2>
-        <p class="text-base-content/70">Voici un aperçu de votre activité de lecture</p>
-    </div>
+<div class="space-y-9 fade-in">
+    <!-- Hero Spotlight Banner (AniVerse / RimuComics style) -->
+    {% if spotlight_series %}
+    <section class="relative rounded-2xl overflow-hidden border border-base-content/10 bg-base-100 shadow-2xl">
+        {% if spotlight_series.series.banner_url %}
+        <div class="absolute inset-0">
+            <img src="{{ spotlight_series.series.banner_url }}" alt="" class="w-full h-full object-cover opacity-35" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/40"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        </div>
+        {% elif spotlight_series.series.cover_url %}
+        <div class="absolute inset-0">
+            <img src="{{ spotlight_series.series.cover_url }}"
+                 alt=""
+                 class="w-full h-full object-cover scale-110 blur-2xl opacity-30" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/45"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        </div>
+        {% else %}
+        <div class="absolute inset-0 bg-[#121215]"></div>
+        {% endif %}
 
-    <!-- Stats Grid -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-        <!-- Total Series -->
-        <div class="card bg-base-100 shadow-lg hover:shadow-xl transition-all duration-200 hover:-translate-y-1 fade-in stagger-1">
-            <div class="card-body">
-                <div class="flex items-center justify-between">
-                    <div>
-                        <p class="text-base-content/70 text-sm font-medium">Séries dans la bibliothèque</p>
-                        <p class="text-4xl font-bold mt-2 gradient-text">{{ total_series }}</p>
-                        <p class="text-xs text-base-content/50 mt-1">Votre collection personnelle</p>
-                    </div>
-                    <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center">
-                        <svg class="w-8 h-8 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-                        </svg>
-                    </div>
+        <div class="relative z-10 p-6 sm:p-8 lg:p-10 flex flex-col sm:flex-row items-center sm:items-end gap-6 lg:gap-8">
+            <!-- Crisp 2:3 Poster -->
+            <a href="{% url 'tracker:series_detail' spotlight_series.series.slug %}"
+               class="w-36 sm:w-44 shrink-0 aspect-[2/3] rounded-xl overflow-hidden ring-1 ring-white/15 shadow-2xl group">
+                {% if spotlight_series.series.cover_url %}
+                <img src="{{ spotlight_series.series.cover_url }}"
+                     alt="{{ spotlight_series.series.title }}"
+                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                {% else %}
+                <div class="w-full h-full bg-base-300 flex items-center justify-center text-4xl">📚</div>
+                {% endif %}
+            </a>
+
+            <!-- Spotlight Meta & CTAs -->
+            <div class="flex-1 min-w-0 text-center sm:text-left space-y-3 text-white">
+                <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-primary text-white">
+                        Reprendre la lecture
+                    </span>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold uppercase tracking-wider bg-white/10 text-white/85">
+                        {{ spotlight_series.series.get_series_type_display }}
+                    </span>
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-black/50 border border-white/10">
+                        <span class="mt-status-shimmer">● {{ spotlight_series.get_status_display }}</span>
+                    </span>
+                    {% if spotlight_series.score %}
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-mono-num font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                        ★ {{ spotlight_series.score }}/10
+                    </span>
+                    {% endif %}
                 </div>
+
+                <h1 class="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight line-clamp-2 text-white">
+                    {{ spotlight_series.series.title }}
+                </h1>
+
+                {% include 'tracker/partials/dashboard_hero_progress.html' %}
             </div>
         </div>
-
-        <!-- Total Chapters Read -->
-        <div class="card bg-base-100 shadow-lg hover:shadow-xl transition-all duration-200 hover:-translate-y-1 fade-in stagger-2">
-            <div class="card-body">
-                <div class="flex items-center justify-between">
-                    <div>
-                        <p class="text-base-content/70 text-sm font-medium">Chapitres lus</p>
-                        <p class="text-4xl font-bold mt-2 text-secondary">{{ total_chapters_read }}</p>
-                        <p class="text-xs text-base-content/50 mt-1">Total accumulé</p>
-                    </div>
-                    <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-secondary/20 to-secondary/5 flex items-center justify-center">
-                        <svg class="w-8 h-8 text-secondary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Average Score -->
-        <div class="card bg-base-100 shadow-lg hover:shadow-xl transition-all duration-200 hover:-translate-y-1 fade-in stagger-3">
-            <div class="card-body">
-                <div class="flex items-center justify-between">
-                    <div>
-                        <p class="text-base-content/70 text-sm font-medium">Score moyen</p>
-                        <p class="text-4xl font-bold mt-2 text-accent">{{ avg_score|default:"-" }}{% if avg_score %}/10{% endif %}</p>
-                        <p class="text-xs text-base-content/50 mt-1">Sur les séries notées</p>
-                    </div>
-                    <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-accent/20 to-accent/5 flex items-center justify-center">
-                        <svg class="w-8 h-8 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.921-.755 1.688-1.54 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.363-1.118l-3.976-2.888c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Status Stats -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {% for status, count in status_stats.items %}
-        <div class="card bg-base-100 shadow-lg card-hover fade-in stagger-{{ forloop.counter }}">
-            <div class="card-body p-4">
-                <div class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-xl flex items-center justify-center
-                        {% if status == 'en_cours' %}bg-info/20 text-info
-                        {% elif status == 'termine' %}bg-success/20 text-success
-                        {% elif status == 'pause' %}bg-warning/20 text-warning
-                        {% else %}bg-error/20 text-error{% endif %}">
-                        {% if status == 'en_cours' %}
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
-                            </svg>
-                        {% elif status == 'termine' %}
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                            </svg>
-                        {% elif status == 'pause' %}
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                            </svg>
-                        {% else %}
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path>
-                            </svg>
-                        {% endif %}
-                    </div>
-                    <div>
-                        <p class="text-2xl font-bold">{{ count }}</p>
-                        <p class="text-xs text-base-content/70">
-                            {% if status == 'en_cours' %}En cours
-                            {% elif status == 'termine' %}Terminé
-                            {% elif status == 'pause' %}En pause
-                            {% else %}Abandonné{% endif %}
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-        {% empty %}
-        <div class="col-span-full text-center py-8 fade-in">
-            <p class="text-base-content/70">Aucune série dans votre bibliothèque</p>
-            <a href="{% url 'tracker:add_series' %}" class="btn btn-primary mt-4">Ajouter votre première série</a>
-        </div>
-        {% endfor %}
-    </div>
-
-    <!-- Favorites and Recent Activity -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Favorites -->
-        <div class="card bg-base-100 shadow-xl fade-in stagger-4">
-            <div class="card-body">
-                <div class="flex items-center justify-between mb-4">
-                    <h3 class="card-title text-xl">
-                        <span class="text-2xl">❤️</span> Favoris
-                    </h3>
-                    <a href="{% url 'tracker:library' %}?favorites=on" class="btn btn-sm btn-ghost">Voir tout</a>
-                </div>
-
-                <div class="space-y-3">
-                    {% for item in favorites %}
-                    <div class="flex items-center gap-4 p-3 rounded-xl hover:bg-base-200 transition-colors group">
-                        {% if item.series.cover %}
-                        <div class="w-12 h-16 rounded-lg overflow-hidden flex-shrink-0">
-                            <img src="{{ item.series.cover_url }}" alt="{{ item.series.title }}" class="w-full h-full object-cover" />
-                        </div>
-                        {% else %}
-                        <div class="w-12 h-16 rounded-lg bg-base-300 flex items-center justify-center flex-shrink-0">
-                            <span class="text-2xl opacity-50">📚</span>
-                        </div>
-                        {% endif %}
-
-                        <div class="flex-1 min-w-0">
-                            <a href="{% url 'tracker:series_detail' item.series.slug %}" class="font-semibold hover:text-primary transition-colors line-clamp-2 leading-tight block" title="{{ item.series.title }}">
-                                {{ item.series.title }}
-                            </a>
-                            <p class="text-sm text-base-content/70">{{ item.get_status_display }}</p>
-                        </div>
-
-                        {% if item.score %}
-                        <div class="badge badge-primary badge-lg">{{ item.score }}/10</div>
-                        {% endif %}
-                    </div>
-                    {% empty %}
-                    <div class="text-center py-8">
-                        <p class="text-base-content/70 mb-4">Aucun favori pour le moment</p>
-                        <svg class="w-16 h-16 mx-auto text-base-content/20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"></path>
-                        </svg>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-        </div>
-
-        <!-- Recent Activity -->
-        <div class="card bg-base-100 shadow-xl fade-in stagger-5">
-            <div class="card-body">
-                <div class="flex items-center justify-between mb-4">
-                    <h3 class="card-title text-xl">
-                        <span class="text-2xl">📖</span> Activité récente
-                    </h3>
-                    <a href="{% url 'tracker:reading_history_global' %}" class="btn btn-sm btn-ghost">Voir tout</a>
-                </div>
-
-                <div class="space-y-3">
-                    {% for entry in recent_entries %}
-                    <div class="flex items-center gap-4 p-3 rounded-xl hover:bg-base-200 transition-colors group">
-                        <div class="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-secondary flex items-center justify-center flex-shrink-0">
-                            <span class="text-white font-bold text-sm">{{ entry.chapter_number }}</span>
-                        </div>
-
-                        <div class="flex-1 min-w-0">
-                            <a href="{% url 'tracker:series_detail' entry.user_series.series.slug %}" class="font-semibold hover:text-primary transition-colors truncate block">
-                                {{ entry.user_series.series.title }}
-                            </a>
-                            <p class="text-sm text-base-content/70">
-                                Chapitre {{ entry.chapter_number }} • {{ entry.read_at|date:"d/m/Y à H:i" }}
-                            </p>
-                        </div>
-                    </div>
-                    {% empty %}
-                    <div class="text-center py-8">
-                        <p class="text-base-content/70 mb-4">Aucune activité récente</p>
-                        <svg class="w-16 h-16 mx-auto text-base-content/20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                        </svg>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Quick Actions -->
-    <div class="card bg-gradient-to-r from-primary to-secondary shadow-xl fade-in">
-        <div class="card-body">
-            <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
-                <div class="text-white">
-                    <h3 class="text-xl font-bold">Prêt à continuer votre lecture ?</h3>
-                    <p class="text-white/80">Retrouvez toutes vos séries dans votre bibliothèque</p>
-                </div>
-                <a href="{% url 'tracker:library' %}" class="btn btn-lg bg-white text-primary hover:bg-white/90 border-0">
-                    Voir ma bibliothèque
-                    <svg class="w-5 h-5 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"></path>
-                    </svg>
+    </section>
+    {% else %}
+    <!-- Clean Onboarding Hero when library is empty -->
+    <section class="relative rounded-2xl overflow-hidden mt-surface p-8 sm:p-10">
+        <div class="max-w-2xl space-y-4">
+            <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-primary/15 text-primary">
+                Bienvenue, {{ user.username }}
+            </span>
+            <h1 class="font-display text-3xl sm:text-4xl font-extrabold tracking-tight">
+                Votre hub de lecture et <span class="text-primary">traduction de scans</span>.
+            </h1>
+            <p class="text-sm sm:text-base text-base-content/70">
+                Suivez vos mangas, manhwas et webtoons favoris, puis traduisez n'importe quel chapitre VO directement dans votre lecteur immersif.
+            </p>
+            <div class="flex flex-wrap gap-3 pt-2">
+                <a href="{% url 'tracker:add_series' %}" class="btn btn-primary rounded-full px-6">
+                    + Ajouter ma première série
+                </a>
+                <a href="{% url 'translator:home' %}" class="btn btn-outline rounded-full px-6">
+                    Essayer le Traducteur
                 </a>
             </div>
         </div>
-    </div>
+    </section>
+    {% endif %}
+
+    <!-- Compact 1-Row KPI Strip -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div class="mt-surface rounded-2xl p-4 flex items-center justify-between">
+            <div>
+                <p class="text-xs font-medium text-base-content/55 uppercase tracking-wider">Séries</p>
+                <p class="font-mono-num text-2xl sm:text-3xl font-bold mt-1">{{ total_series }}</p>
+            </div>
+            <div class="w-10 h-10 rounded-xl bg-primary/15 text-primary flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                </svg>
+            </div>
+        </div>
+
+        <div class="mt-surface rounded-2xl p-4 flex items-center justify-between">
+            <div>
+                <p class="text-xs font-medium text-base-content/55 uppercase tracking-wider">Chapitres lus</p>
+                <p class="font-mono-num text-2xl sm:text-3xl font-bold mt-1">{{ total_chapters_read }}</p>
+            </div>
+            <div class="w-10 h-10 rounded-xl bg-base-300 text-base-content flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                </svg>
+            </div>
+        </div>
+
+        <div class="mt-surface rounded-2xl p-4 flex items-center justify-between">
+            <div>
+                <p class="text-xs font-medium text-base-content/55 uppercase tracking-wider">En cours</p>
+                <p class="font-mono-num text-2xl sm:text-3xl font-bold mt-1 text-success">{{ status_stats.en_cours|default:0 }}</p>
+            </div>
+            <div class="w-10 h-10 rounded-xl bg-success/15 text-success flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
+                </svg>
+            </div>
+        </div>
+
+        <div class="mt-surface rounded-2xl p-4 flex items-center justify-between">
+            <div>
+                <p class="text-xs font-medium text-base-content/55 uppercase tracking-wider">Note moyenne</p>
+                <p class="font-mono-num text-2xl sm:text-3xl font-bold mt-1 text-warning">
+                    {{ avg_score|default:"—" }}{% if avg_score %}<span class="text-sm font-normal text-base-content/50">/10</span>{% endif %}
+                </p>
+            </div>
+            <div class="w-10 h-10 rounded-xl bg-warning/15 text-warning flex items-center justify-center">
+                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
+                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path>
+                </svg>
+            </div>
+        </div>
+    </section>
+
+    <!-- Ongoing Series Poster Row (AniVerse / RimuComics 2:3 Shelf) -->
+    {% if ongoing_series %}
+    <section class="space-y-4">
+        <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <span class="mt-section-bar"></span>
+                <h2 class="font-display text-lg sm:text-xl font-bold">Lectures en cours</h2>
+            </div>
+            <a href="{% url 'tracker:library' %}?status=en_cours" class="text-xs sm:text-sm font-semibold text-primary hover:underline flex items-center gap-1">
+                Voir tout
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                </svg>
+            </a>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+            {% for item in ongoing_series|slice:":5" %}
+            <a href="{% url 'tracker:series_detail' item.series.slug %}" class="mt-poster-card overflow-hidden group block">
+                <div class="relative aspect-[2/3] overflow-hidden bg-base-300">
+                    {% if item.series.cover_url %}
+                    <img src="{{ item.series.cover_url }}"
+                         alt="{{ item.series.title }}"
+                         loading="lazy"
+                         class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                    {% else %}
+                    <div class="w-full h-full flex items-center justify-center text-4xl opacity-40">📚</div>
+                    {% endif %}
+                    <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent"></div>
+
+                    <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-black/70 text-white backdrop-blur-md border border-white/10">
+                        {{ item.series.get_series_type_display }}
+                    </span>
+
+                    {% if item.score %}
+                    <span class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-black/70 text-amber-300 backdrop-blur-md">
+                        ★ {{ item.score }}
+                    </span>
+                    {% endif %}
+
+                    <div class="absolute bottom-2.5 inset-x-2.5 flex items-center justify-between gap-2">
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-mono-num font-bold bg-primary text-white shadow">
+                            Ch. {{ item.last_chapter|default:0|format_chapter }}
+                        </span>
+                        {% if item.series.total_chapters %}
+                        <span class="text-[11px] font-mono-num text-white/75">/ {{ item.series.total_chapters }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="p-3">
+                    <h3 class="font-display font-semibold text-sm line-clamp-1 group-hover:text-primary transition-colors" title="{{ item.series.title }}">
+                        {{ item.series.title }}
+                    </h3>
+                    <p class="text-xs text-base-content/50 truncate mt-0.5">{{ item.series.author|default:"Série suivie" }}</p>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    <!-- Split Section: Recent Chapters (Rimu/Asura horizontal list) + Favorites -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Recent Activity (7 cols) -->
+        <div class="lg:col-span-7 space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <span class="mt-section-bar"></span>
+                    <h2 class="font-display text-lg sm:text-xl font-bold">Derniers chapitres lus</h2>
+                </div>
+                <a href="{% url 'tracker:reading_history_global' %}" class="text-xs sm:text-sm font-semibold text-primary hover:underline">
+                    Historique →
+                </a>
+            </div>
+
+            <div class="mt-surface rounded-2xl divide-y divide-base-content/8 overflow-hidden">
+                {% for entry in recent_entries %}
+                <a href="{% url 'tracker:series_detail' entry.user_series.series.slug %}"
+                   class="flex items-center gap-4 p-3.5 hover:bg-base-content/5 transition-colors group">
+                    <div class="w-12 aspect-[3/4] rounded-lg overflow-hidden bg-base-300 shrink-0 ring-1 ring-base-content/10">
+                        {% if entry.user_series.series.cover_url %}
+                        <img src="{{ entry.user_series.series.cover_url }}" alt="{{ entry.user_series.series.title }}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" loading="lazy" />
+                        {% else %}
+                        <div class="w-full h-full flex items-center justify-center text-lg opacity-40">📖</div>
+                        {% endif %}
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <p class="font-display font-semibold text-sm sm:text-base truncate group-hover:text-primary transition-colors">
+                            {{ entry.user_series.series.title }}
+                        </p>
+                        <div class="flex items-center gap-2 mt-1">
+                            <span class="px-2 py-0.5 rounded-full text-xs font-mono-num font-semibold bg-primary/15 text-primary">
+                                Chapitre {{ entry.chapter_number|format_chapter }}
+                            </span>
+                            <span class="text-xs text-base-content/45">{{ entry.read_at|date:"d/m/Y · H:i" }}</span>
+                        </div>
+                    </div>
+                    <svg class="w-4 h-4 text-base-content/30 group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                    </svg>
+                </a>
+                {% empty %}
+                <div class="p-10 text-center text-sm text-base-content/55">
+                    Aucune lecture enregistrée pour le moment.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <!-- Favorites Shelf (5 cols) -->
+        <div class="lg:col-span-5 space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <span class="mt-section-bar"></span>
+                    <h2 class="font-display text-lg sm:text-xl font-bold">Favoris</h2>
+                </div>
+                <a href="{% url 'tracker:library' %}?favorites=on" class="text-xs sm:text-sm font-semibold text-primary hover:underline">
+                    Voir tout →
+                </a>
+            </div>
+
+            {% if favorites %}
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-3">
+                {% for item in favorites|slice:":4" %}
+                <a href="{% url 'tracker:series_detail' item.series.slug %}"
+                   class="mt-poster-card overflow-hidden group flex items-center gap-3 p-2.5">
+                    <div class="w-14 aspect-[2/3] rounded-lg overflow-hidden bg-base-300 shrink-0">
+                        {% if item.series.cover_url %}
+                        <img src="{{ item.series.cover_url }}" alt="{{ item.series.title }}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" loading="lazy" />
+                        {% else %}
+                        <div class="w-full h-full flex items-center justify-center text-xl opacity-40">📚</div>
+                        {% endif %}
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <h3 class="font-display font-semibold text-xs sm:text-sm line-clamp-2 leading-snug group-hover:text-primary transition-colors">
+                            {{ item.series.title }}
+                        </h3>
+                        <div class="flex items-center gap-1.5 mt-1.5">
+                            {% if item.score %}
+                            <span class="text-[11px] font-mono-num font-bold text-amber-400">★ {{ item.score }}</span>
+                            {% endif %}
+                            <span class="text-[11px] font-mono-num text-base-content/50">Ch. {{ item.last_chapter|default:0|format_chapter }}</span>
+                        </div>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="mt-surface rounded-2xl p-10 text-center space-y-2">
+                <p class="text-sm text-base-content/55">Aucun favori épinglé.</p>
+                <a href="{% url 'tracker:library' %}" class="btn btn-xs btn-ghost text-primary rounded-full">Parcourir ma bibliothèque</a>
+            </div>
+            {% endif %}
+        </div>
+    </section>
 </div>
 {% endblock %}

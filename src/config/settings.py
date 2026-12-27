@@ -1,4 +1,6 @@
 from pathlib import Path
+import os
+import shutil
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -11,6 +13,19 @@ SECRET_KEY = env("SECRET_KEY")
 DEBUG = env.bool("DEBUG", False)
 
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['127.0.0.1', 'localhost'])
+if os.getenv('VERCEL'):
+    for _host in ('.vercel.app', os.getenv('VERCEL_URL', '')):
+        if _host and _host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_host)
+
+CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS', default=[])
+for _host in ALLOWED_HOSTS:
+    if _host not in ('127.0.0.1', 'localhost') and not _host.startswith('.'):
+        _origin = f"https://{_host}"
+        if _origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_origin)
+if os.getenv('VERCEL') and 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
 
 DJANGO_APPS = [
     'django.contrib.admin',
@@ -29,6 +44,7 @@ THIRD_PARTY_APPS = [
 
 LOCAL_APPS = [
     'tracker',
+    'translator',
 ]
 
 if DEBUG:
@@ -64,6 +80,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'tracker.context_processors.notification_context',
             ],
         },
     },
@@ -134,16 +151,26 @@ LOGOUT_REDIRECT_URL = 'tracker:login'
 LOGIN_URL = 'tracker:login'
 
 TAILWIND_APP_NAME = "theme"
-NPM_BIN_PATH = r"C:\Program Files\nodejs\npm.cmd"
+NPM_BIN_PATH = env(
+    'NPM_BIN_PATH',
+    default=shutil.which("npm") or (r"C:\Program Files\nodejs\npm.cmd" if os.name == "nt" else "npm")
+)
 
 # Email Configuration (pour la réinitialisation du mot de passe)
-EMAIL_BACKEND = env('EMAIL_BACKEND')
+EMAIL_BACKEND = env('EMAIL_BACKEND', default='django.core.mail.backends.console.EmailBackend')
 EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
 EMAIL_PORT = env('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
-DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL')
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='noreply@mangatrack.com')
 
 # Domain pour les liens de réinitialisation
 SITE_URL = env('SITE_URL', default='http://127.0.0.1:8000')
+
+# Microservice de traduction open-source (0 € d'API, zéro stockage d'images)
+TRANSLATOR_SERVICE_URL = env('TRANSLATOR_SERVICE_URL', default='http://127.0.0.1:8001')
+# Optionnel en production (ex. https://votre-space.hf.space) : permet au navigateur d'appeler
+# directement /api/translate-page sans subir le timeout 10s des fonctions serverless Vercel Hobby.
+TRANSLATOR_PUBLIC_URL = env('TRANSLATOR_PUBLIC_URL', default='').rstrip('/')
+TRANSLATOR_SERVICE_TIMEOUT = env.int('TRANSLATOR_SERVICE_TIMEOUT', default=150)

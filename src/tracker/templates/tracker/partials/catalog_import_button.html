@@ -1,0 +1,8 @@
+{% if added and series %}
+<a href="{% url 'tracker:series_detail' series.slug %}"
+   class="btn btn-xs btn-ghost w-full rounded-full text-emerald-400 border border-emerald-500/40 font-semibold">
+    ✓ Ajoutée · Ouvrir →
+</a>
+{% else %}
+<span class="block text-center text-xs text-error">{{ error|default:"Erreur" }}</span>
+{% endif %}

@@ -1,47 +1,40 @@
-<div class="card-body">
-    <h3 class="card-title text-xl mb-4 flex items-center gap-2">
-        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-        </svg>
-        Marquer un chapitre lu
-    </h3>
+{% load tracker_extras %}
+<div class="p-5 space-y-4">
+    <div class="flex items-center justify-between">
+        <h3 class="font-display font-bold text-base">Enregistrer un chapitre</h3>
+        <button type="button"
+                hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
+                hx-swap="none"
+                hx-disabled-elt="this"
+                class="btn btn-xs btn-primary rounded-full font-mono-num px-3">
+            +1 (Ch. {{ next_chapter|default:1|format_chapter }})
+        </button>
+    </div>
 
-    <form method="post" 
-          action="{% url 'tracker:add_chapter' user_series.series.slug %}" 
+    <form method="post"
+          action="{% url 'tracker:add_chapter' user_series.series.slug %}"
           hx-post="{% url 'tracker:add_chapter' user_series.series.slug %}"
           hx-swap="none"
-          class="space-y-4">
+          class="space-y-3">
         {% csrf_token %}
         <div class="form-control">
-            <label class="label">
-                <span class="label-text font-medium">Numéro du chapitre</span>
+            <label class="label py-1">
+                <span class="label-text text-xs font-medium text-base-content/70">Rattrapage / Chapitre précis (entier ou décimal, ex. 12.5)</span>
             </label>
-            <div class="relative">
-                {{ chapter_form.chapter_number }}
-                <svg class="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-base-content/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"></path>
-                </svg>
-            </div>
+            {{ chapter_form.chapter_number }}
             {% if chapter_form.chapter_number.errors %}
-            <label class="label">
-                <span class="label-text-alt text-error">{{ chapter_form.chapter_number.errors.0 }}</span>
-            </label>
+            <span class="text-xs text-error mt-1">{{ chapter_form.chapter_number.errors.0 }}</span>
             {% endif %}
         </div>
 
-        <button type="submit" class="btn btn-primary w-full gap-2">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-            </svg>
-            Enregistrer
+        <button type="submit" class="btn btn-outline btn-sm w-full rounded-xl font-semibold gap-2">
+            Enregistrer ce numéro
         </button>
     </form>
 
     {% if last_chapter > 0 %}
-    <div class="mt-4 p-3 bg-base-200 rounded-lg text-center">
-        <p class="text-sm text-base-content/70">
-            Dernier chapitre lu : <span class="font-bold text-primary">{{ last_chapter }}</span>
-        </p>
+    <div class="px-3 py-2 rounded-xl bg-base-200/70 text-center text-xs text-base-content/65">
+        Dernier chapitre lu : <span class="font-mono-num font-bold text-primary">Ch. {{ last_chapter|format_chapter }}</span>
     </div>
     {% endif %}
 </div>

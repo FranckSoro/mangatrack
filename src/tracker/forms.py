@@ -1,7 +1,9 @@
 from django import forms
 from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib.auth.models import User
-from .models import Genre, Series, UserSeries, ReadingEntry, ReadingSite
+from .models import Genre, Series, UserSeries, ReadingEntry, ReadingSite, NotificationPreference
+
+# ... (keep other imports)
 
 
 class SeriesForm(forms.ModelForm):
@@ -42,7 +44,7 @@ class UserSeriesForm(forms.ModelForm):
     """Formulaire d'édition d'une série dans la bibliothèque"""
     class Meta:
         model = UserSeries
-        fields = ['status', 'is_favorite', 'score', 'notes']
+        fields = ['status', 'is_favorite', 'score', 'source_url_template', 'notes']
         widgets = {
             'status': forms.Select(attrs={
                 'class': 'select select-bordered w-full'
@@ -56,6 +58,10 @@ class UserSeriesForm(forms.ModelForm):
                 'max': 10,
                 'placeholder': 'Note (1-10)'
             }),
+            'source_url_template': forms.TextInput(attrs={
+                'class': 'input input-bordered w-full font-mono text-xs',
+                'placeholder': 'Ex : https://asurascans.com/comics/.../chapter/{chapter}'
+            }),
             'notes': forms.Textarea(attrs={
                 'class': 'textarea textarea-bordered w-full h-32',
                 'placeholder': 'Vos impressions, pensées ou mémos sur cette série'
@@ -64,15 +70,16 @@ class UserSeriesForm(forms.ModelForm):
 
 
 class ReadingEntryForm(forms.ModelForm):
-    """Formulaire d'ajout d'un chapitre lu"""
+    """Formulaire d'ajout d'un chapitre lu (supporte les décimaux ex. 12.5)"""
     class Meta:
         model = ReadingEntry
         fields = ['chapter_number']
         widgets = {
             'chapter_number': forms.NumberInput(attrs={
-                'min': 1,
-                'class': 'input input-bordered w-full',
-                'placeholder': 'Numéro du chapitre'
+                'min': '0.01',
+                'step': 'any',
+                'class': 'input input-bordered w-full font-mono-num',
+                'placeholder': 'Ex : 25 ou 25.5'
             })
         }
 
@@ -140,3 +147,18 @@ class CustomPasswordChangeForm(PasswordChangeForm):
             "8 caractères minimum · Pas similaire à vos infos personnelles · "
             "Pas un mot de passe courant · Pas entièrement numérique"
         )
+
+
+class NotificationPreferenceForm(forms.ModelForm):
+    """Formulaire de préférences de notification"""
+    class Meta:
+        model = NotificationPreference
+        fields = ['email_enabled', 'in_app_enabled']
+        widgets = {
+            'email_enabled': forms.CheckboxInput(attrs={
+                'class': 'checkbox checkbox-primary'
+            }),
+            'in_app_enabled': forms.CheckboxInput(attrs={
+                'class': 'checkbox checkbox-primary'
+            }),
+        }

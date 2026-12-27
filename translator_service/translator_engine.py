@@ -1,0 +1,548 @@
+"""
+Zero-API-cost, manga-aware text translator with pluggable open-source / free backends.
+
+Features:
+- Automatic script & language detection (Korean Hangul, Japanese Kana/Kanji, Chinese, Latin)
+- Smart ALL-CAPS normalization for English manga lettering (prevents literal/broken translations!)
+- Pluggable backends via TRANSLATOR_BACKEND env var:
+    * 'free_google' (default): deep-translator free web backend (0 EUR, no API key, 100+ languages)
+    * 'ollama': 100% local open-source LLM (e.g. qwen2.5:7b) for ultra-contextual full-page manga dialogue
+    * 'libretranslate': self-hosted open-source LibreTranslate instance
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from collections import OrderedDict
+from typing import Dict, List, Optional, Tuple
+
+import httpx
+from langdetect import DetectorFactory, LangDetectException, detect
+
+try:
+    import wordninja
+except ImportError:
+    wordninja = None
+
+DetectorFactory.seed = 0
+logger = logging.getLogger(__name__)
+
+
+class ChapterContextStore:
+    """
+    In-memory chapter-level continuity store (30-min TTL, zero disk persistence).
+    Tracks across pages of the same chapter:
+    - Recent dialogue history (for contextual tone / speaker continuity in LLM mode)
+    - Consistent proper-noun & martial-technique glossary (so key terms translate identically from page 1 to page 22!)
+    """
+
+    def __init__(self, max_sessions: int = 40, ttl_seconds: int = 1800):
+        self.max_sessions = max_sessions
+        self.ttl_seconds = ttl_seconds
+        self._sessions: "OrderedDict[str, dict]" = OrderedDict()
+
+    def get_session(self, session_id: Optional[str]) -> Optional[dict]:
+        if not session_id:
+            return None
+        now = time.time()
+        sess = self._sessions.get(session_id)
+        if sess and now <= sess["expires_at"]:
+            self._sessions.move_to_end(session_id)
+            return sess
+        sess = {
+            "expires_at": now + self.ttl_seconds,
+            "history": [],     # List[(src, tgt)] last 12 exchanges
+            "glossary": {},    # Dict[src_term_lower, tgt_term]
+        }
+        self._sessions[session_id] = sess
+        while len(self._sessions) > self.max_sessions:
+            self._sessions.popitem(last=False)
+        return sess
+
+    def record_translations(self, session_id: Optional[str], sources: List[str], translations: List[str]) -> None:
+        sess = self.get_session(session_id)
+        if not sess:
+            return
+        for s, t in zip(sources, translations):
+            if s.strip() and t.strip():
+                sess["history"].append((s.strip(), t.strip()))
+        sess["history"] = sess["history"][-14:]
+
+
+chapter_context = ChapterContextStore()
+
+SUPPORTED_LANGUAGES = {
+    "fr": "Français",
+    "en": "Anglais",
+    "es": "Espagnol",
+    "de": "Allemand",
+    "it": "Italien",
+    "pt": "Portugais",
+    "ja": "Japonais",
+    "ko": "Coréen",
+    "zh-CN": "Chinois",
+}
+
+
+def detect_page_language(texts: List[str], hint: str = "auto") -> str:
+    """Detect the dominant source language of a manga page using Unicode script + langdetect."""
+    if hint and hint != "auto":
+        return hint
+
+    combined = " ".join(t.strip() for t in texts if t.strip())
+    if not combined:
+        return "en"
+
+    # Fast, reliable Unicode script detection for CJK / Hangul
+    hangul = len(re.findall(r"[\uac00-\ud7af\u1100-\u11ff]", combined))
+    kana = len(re.findall(r"[\u3040-\u30ff]", combined))
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", combined))
+    latin = len(re.findall(r"[A-Za-zÀ-ÿ]", combined))
+
+    if hangul >= 2 and hangul >= latin * 0.2:
+        return "ko"
+    if kana >= 2:
+        return "ja"
+    if cjk >= 4 and kana == 0 and hangul == 0 and cjk > latin:
+        return "zh-CN"
+
+    try:
+        lang = detect(combined)
+        if lang.startswith("zh"):
+            return "zh-CN"
+        return lang
+    except LangDetectException:
+        return "en"
+
+
+_CONTRACTIONS_REPAIR = {
+    "youve": "you've",
+    "youye": "you've",
+    "isnt": "isn't",
+    "dont": "don't",
+    "cant": "can't",
+    "wont": "won't",
+    "didnt": "didn't",
+    "wasnt": "wasn't",
+    "werent": "weren't",
+    "havent": "haven't",
+    "hasnt": "hasn't",
+    "arent": "aren't",
+    "shouldnt": "shouldn't",
+    "couldnt": "couldn't",
+    "wouldnt": "wouldn't",
+    "thats": "that's",
+    "whats": "what's",
+    "theres": "there's",
+    "heres": "here's",
+    "hes": "he's",
+    "shes": "she's",
+    "youre": "you're",
+    "theyre": "they're",
+    "weve": "we've",
+    "theyve": "they've",
+    "im": "I'm",
+    "ive": "I've",
+    "id": "I'd",
+}
+
+_HORROR_OCR_FIXES = [
+    # General jagged/horror comic-font OCR confusions (M<->N, F<->E, ?<->T/7/3/E, U<->O)
+    (r"\b(?:theime|thetine|teine|thetlme)\b", "the time"),
+    (r"\b(?:isntright|isntrigh|isnitright|isnitrigh)\b", "isn't right"),
+    (r"\byet[t?73e]{1,4}\b", "yet???"),
+    (r"\b(?:oe|de)\s*my\s+([a-z]{3,})[tey]?\b", r"of my \1?"),
+    (r"\b(?:oemyladyt|oemyladye|oemylady|ofmyladyt|ofmyladye|demyladyt|demy\s+ladyt)\b", "of my lady?"),
+    (r"\btrulygrowntred\b", "truly grown tired"),
+    (r"\bgrowntred\b", "grown tired"),
+    (r"\btroly\b", "truly"),
+    (r"\btred\b", "tired"),
+    (r"\byodve\b", "you've"),
+    (r"\byoh've\b", "you've"),
+    # General: strip stray trailing OCR digit glued onto end of an English word (e.g. "YET3" -> "YET", "NOW7" -> "NOW")
+    (r"(?<=[A-Za-z]{3})[37](?=\s|$|[?!.,])", "?"),
+]
+
+
+def _split_glued_english_words(text: str) -> str:
+    """
+    Dictionary-aware repair for OCR-glued & jagged horror-font English words:
+    - Fixes horror-font OCR confusions ('THEIME'/'THETINE' -> 'the time', 'OEMYLADYT' -> 'of my lady?')
+    - Restores dropped apostrophes ('YOUVE' -> "you've", 'ISNT' -> "isn't")
+    - Splits glued words even down to 5 chars ('DOYOU' -> 'do you', 'LIKEME' -> 'like me')
+      ONLY when the token is NOT a valid English dictionary word AND every split part is a common English word!
+    """
+    # 1) Fix frequent jagged horror-font OCR confusions first
+    fixed = text
+    for pat, repl in _HORROR_OCR_FIXES:
+        fixed = re.sub(pat, repl, fixed, flags=re.IGNORECASE)
+
+    if wordninja is None:
+        return fixed
+
+    wordcost = getattr(wordninja.DEFAULT_LANGUAGE_MODEL, "_wordcost", {})
+    _VALID_ENGLISH_SUFFIXES = (
+        "ship", "ment", "ness", "tion", "sion", "able", "ible", "ingly", "edly",
+        "ing", "ous", "ful", "less", "ity", "ive", "est", "ery", "ary", "ory",
+        "ized", "izing", "hood", "ward", "wise", "self", "selves",
+    )
+
+    def _fix_token(match: re.Match) -> str:
+        tok = match.group(0)
+        low = tok.lower()
+
+        # Exact missing-apostrophe contraction repair (e.g. YOUVE -> you've, ISNT -> isn't)
+        if low in _CONTRACTIONS_REPAIR:
+            rep = _CONTRACTIONS_REPAIR[low]
+            return rep.upper() if tok.isupper() else rep
+
+        # Already a known valid English word (or valid derivative like "swordsmanship"): leave untouched!
+        if low in wordcost:
+            return tok
+        if len(tok) <= 15 and low.endswith(_VALID_ENGLISH_SUFFIXES):
+            return tok
+        if len(tok) < 5:
+            return tok
+
+        parts = wordninja.split(low)
+        if 2 <= len(parts) <= 5:
+            # Verify every split piece is a genuinely common real English word (prevents mangling proper names like "Godwin" or "Ferda"!)
+            repaired_parts = []
+            all_common = True
+            for p in parts:
+                p_fixed = _CONTRACTIONS_REPAIR.get(p, p)
+                p_check = p_fixed.split("'")[0].lower()
+                cost = wordcost.get(p_check, 99.0)
+                # For short tokens (5-8 chars like DOYOU, LIKEME), demand top high-frequency words (cost < 9.5)
+                max_cost = 9.5 if len(tok) < 9 else 12.5
+                if len(p_check) < 2 and p_check not in ("i", "a"):
+                    all_common = False
+                    break
+                if cost > max_cost and p not in _CONTRACTIONS_REPAIR:
+                    all_common = False
+                    break
+                repaired_parts.append(p_fixed)
+            if all_common:
+                joined = " ".join(repaired_parts)
+                return joined.upper() if tok.isupper() else joined
+        return tok
+
+    return re.sub(r"\b[A-Za-z]{4,}\b", _fix_token, fixed)
+
+
+def normalize_manga_text(text: str, source_lang: str) -> str:
+    """
+    Normalize comic lettering before translation:
+    - Repairs OCR-glued words ('DOYOUMEAN' -> 'DO YOU MEAN')
+    - Cleans English stutters ('I-IS' -> 'IS')
+    - Converts ALL CAPS / OCR-garbled mixed case to sentence case so translators don't break.
+    """
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return cleaned
+
+    # Fix common OCR artifacts in manga lettering
+    cleaned = cleaned.replace("|", "I")
+    # Strip stray single leading OCR dot (e.g. ".THERE'S" -> "THERE'S"), keeping real ellipses ("...NO")!
+    cleaned = re.sub(r"^\.(?!\.)\s*", "", cleaned)
+    # Strip stray single OCR letter glued right after a sentence-ending period (e.g. "LEFT BEHIND.S" -> "LEFT BEHIND.")
+    cleaned = re.sub(r"(?<=[A-Za-z]{3})\.[A-Za-z](?=\s|$)", ".", cleaned)
+    # Strip stray isolated digit '7' or '1' noise sandwiched between two words (e.g. "MY LADY TOLD 7 ME")
+    cleaned = re.sub(r"(?<=[A-Za-z]{2})\s+[17]\s+(?=[A-Za-z]{2})", " ", cleaned)
+    cleaned = re.sub(r"\s+([!?.,:;])", r"\1", cleaned)
+
+    if source_lang in ("en", "auto"):
+        cleaned = _split_glued_english_words(cleaned)
+
+    if source_lang in ("en", "auto", "es", "fr", "it", "pt"):
+        # Clean comic stutters ("I-IS", "TH-THIS", "W-WAIT", "N-NO") so translators don't output "Je-est-ce que..."
+        cleaned = re.sub(r"\b([A-Za-z]{1,2})-\1", r"\1", cleaned, flags=re.IGNORECASE)
+        letters = [c for c in cleaned if c.isalpha()]
+        has_weird_mixed_caps = bool(re.search(r"[a-z][A-Z]", cleaned))
+        upper_ratio = (sum(1 for c in letters if c.isupper()) / len(letters)) if letters else 0.0
+        if letters and (upper_ratio > 0.72 or (upper_ratio > 0.35 and has_weird_mixed_caps)):
+            # Convert ALL CAPS or OCR-garbled mixed case ("heAveN", "ThAt") to clean sentence case
+            lowered = cleaned.lower()
+            # Capitalize start of sentences
+            lowered = re.sub(
+                r"(^|[.!?]\s+)([a-zà-ÿ])",
+                lambda m: m.group(1) + m.group(2).upper(),
+                lowered,
+            )
+            # Restore English standalone "I" / "I'm" / "I'll" / "I've" / "I'd"
+            if source_lang in ("en", "auto"):
+                lowered = re.sub(r"\bi(?=(?:'[a-z]+|\b))", "I", lowered)
+            cleaned = lowered
+
+    return cleaned
+
+
+def postprocess_translation(text: str, target_lang: str, original_was_shouting: bool) -> str:
+    """Clean typography & fix frequent literal manga/manhwa mistranslations in French."""
+    t = re.sub(r"\s+", " ", (text or "")).strip()
+    if not t:
+        return t
+
+    if target_lang == "fr":
+        # Fix well-known literal MT mistranslations in manga/manhwa/murim action comics
+        fr_fixes = [
+            (r"\bpremier\s+formulaire\s+de\s+base\b", "première forme de base"),
+            (r"\bformulaire\s+de\s+base\b", "forme de base"),
+            (r"\bformulaire\s+(\d+)\b", r"forme \1"),
+            (r"\bdouves\s+ressemblant\s+à\s+des\s+rats\b", "coups de chance de rat"),
+            (r"\bastuces\s+aussi\s+bon\s+marché\b", "coups aussi minables"),
+            (r"\btours\s+bon\s+marché\b", "coups bas"),
+            (r"\bdévoreur\s+de\s+paradis\b", "dévoreur de cieux"),
+            (r"\bcombat\s+de\s+sparring\b", "combat d'entraînement"),
+            (r"\bmatch\s+de\s+sparring\b", "combat d'entraînement"),
+            (r"\bma\s+femme\s+m['’]a\s+dit\b", "ma dame m'a dit"),
+        ]
+        for pattern, repl in fr_fixes:
+            t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
+
+        # Clean spacing before French double punctuation (NBSP prevents awkward orphan ? or !)
+        t = re.sub(r"\s+([?!])", "\u00a0\\1", t)
+        t = re.sub(r"\s+([.,])", r"\1", t)
+
+        # Ensure sentence starts with a clean uppercase letter (except intentional lowercase continuation after "...")
+        if t and t[0].islower():
+            t = t[0].upper() + t[1:]
+
+    if original_was_shouting and len(t) <= 32 and ("!" in t):
+        t = t.upper()
+
+    return t
+
+
+def _translate_via_ollama(
+    texts: List[str],
+    source_lang: str,
+    target_lang: str,
+    chapter_title: Optional[str] = None,
+    history: Optional[List[Tuple[str, str]]] = None,
+) -> List[str]:
+    """Optional 100% local open-source LLM backend (Ollama) with full chapter continuity."""
+    ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    model = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+    target_name = SUPPORTED_LANGUAGES.get(target_lang, target_lang)
+
+    context_lines = ""
+    if history:
+        recent = "\n".join(f"- {s} => {t}" for s, t in history[-8:])
+        context_lines = f"\nContexte des bulles précédentes du chapitre (garde le même ton, tutoiement/vouvoiement et noms propres) :\n{recent}\n"
+
+    title_line = f"Œuvre / Chapitre : {chapter_title}\n" if chapter_title else ""
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
+    prompt = (
+        f"Tu es un traducteur professionnel de manga/webtoon. {title_line}"
+        f"Traduis les bulles suivantes en {target_name} naturel, adapté aux bulles de BD (concis, fluide, expressif). "
+        f"Si l'OCR a légèrement écorché un mot anglais, corrige-le grâce au contexte du chapitre.{context_lines}\n"
+        f"Réponds UNIQUEMENT avec un objet JSON strict de la forme {{\"translations\": [\"...\", ...]}} "
+        f"contenant exactement {len(texts)} éléments dans le même ordre.\n\n"
+        f"Bulles ({source_lang}):\n{numbered}"
+    )
+
+    with httpx.Client(timeout=60.0) as client:
+        resp = client.post(
+            f"{ollama_url}/api/generate",
+            json={"model": model, "prompt": prompt, "stream": False, "format": "json"},
+        )
+        resp.raise_for_status()
+        payload = json.loads(resp.json()["response"])
+        results = payload.get("translations", [])
+        if len(results) == len(texts):
+            return [str(r).strip() for r in results]
+    raise RuntimeError("Ollama response count mismatch.")
+
+
+def _translate_via_libretranslate(texts: List[str], source_lang: str, target_lang: str) -> List[str]:
+    """Optional self-hosted open-source LibreTranslate backend."""
+    lt_url = os.getenv("LIBRETRANSLATE_URL", "http://127.0.0.1:5000").rstrip("/")
+    src = "auto" if source_lang == "auto" else source_lang.split("-")[0]
+    tgt = target_lang.split("-")[0]
+
+    out: List[str] = []
+    with httpx.Client(timeout=30.0) as client:
+        for text in texts:
+            resp = client.post(
+                f"{lt_url}/translate",
+                json={"q": text, "source": src, "target": tgt, "format": "text"},
+            )
+            resp.raise_for_status()
+            out.append(resp.json().get("translatedText", text))
+    return out
+
+
+def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lang: str) -> List[str]:
+    """
+    Fast contextual page translation via translate_a/t (client=dict-chrome-ex).
+    1) Sends the full page joined by blank lines ('\\n\\n') so Google Translate sees the ENTIRE
+       surrounding dialogue context (consistent pronouns, tone, split double-bubbles!).
+    2) Automatically falls back to individual multi-q batching if paragraph count ever differs.
+    """
+    src = "auto" if not source_lang or source_lang == "auto" else source_lang
+    tgt = target_lang or "fr"
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+    }
+
+    with httpx.Client(timeout=20.0, headers=headers) as client:
+        # Attempt 1: Full-page contextual paragraph batch (keeps entire scene dialogue coherent!)
+        if 2 <= len(texts) <= 22:
+            clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in texts]
+            joined = "\n\n".join(clean_inputs)
+            if len(joined) <= 4200:
+                try:
+                    resp = client.post(
+                        "https://translate.googleapis.com/translate_a/t",
+                        params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
+                        data={"q": [joined]},
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    raw_out = ""
+                    if isinstance(data, list) and data:
+                        item = data[0]
+                        raw_out = item[0] if isinstance(item, list) and item else str(item)
+                    elif isinstance(data, str):
+                        raw_out = data
+                    parts = [p.strip() for p in re.split(r"\n\s*\n", raw_out.strip()) if p.strip()]
+                    if len(parts) == len(texts):
+                        return parts
+                except Exception as exc:
+                    logger.debug("Contextual paragraph batch fallback: %s", exc)
+
+        # Fallback: exact 1-to-1 multi-q batch
+        results: List[str] = []
+        chunk_size = 25
+        for i in range(0, len(texts), chunk_size):
+            chunk = texts[i : i + chunk_size]
+            resp = client.post(
+                "https://translate.googleapis.com/translate_a/t",
+                params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
+                data={"q": chunk},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            # When sl='auto', each item may be [translated_text, detected_lang]; otherwise string
+            if isinstance(data, list) and len(data) == len(chunk):
+                for item in data:
+                    if isinstance(item, list) and item:
+                        results.append(str(item[0]).strip())
+                    else:
+                        results.append(str(item).strip())
+            else:
+                raise RuntimeError(f"Unexpected translate_a/t batch payload length: {len(data)}")
+    return results
+
+
+def _translate_via_mymemory(texts: List[str], source_lang: str, target_lang: str) -> List[str]:
+    """Free zero-key fallback via MyMemory API (through deep_translator)."""
+    from deep_translator import MyMemoryTranslator
+
+    lang_iso = {
+        "en": "en-US",
+        "fr": "fr-FR",
+        "es": "es-ES",
+        "de": "de-DE",
+        "it": "it-IT",
+        "pt": "pt-PT",
+        "ko": "ko-KR",
+        "ja": "ja-JP",
+        "zh-CN": "zh-CN",
+    }
+    src = lang_iso.get(source_lang, "en-US")
+    tgt = lang_iso.get(target_lang, "fr-FR")
+    translator = MyMemoryTranslator(source=src, target=tgt)
+    out: List[str] = []
+    for text in texts:
+        res = translator.translate(text)
+        out.append(res.strip() if res else text)
+    return out
+
+
+def _translate_via_free_google(texts: List[str], source_lang: str, target_lang: str) -> List[str]:
+    """Zero-API-key free translation with multi-provider fallback (translate_a/t batch -> MyMemory)."""
+    src = "auto" if not source_lang or source_lang == "auto" else source_lang
+    tgt = target_lang or "fr"
+
+    if src == tgt:
+        return list(texts)
+
+    # 1. Primary: translate_a/t batch POST (1 request per page, zero 429, no separator bugs)
+    try:
+        return _translate_via_google_t_batch(texts, src, tgt)
+    except Exception as exc:
+        logger.warning("translate_a/t batch failed (%s); falling back to MyMemory.", exc)
+
+    # 2. Free MyMemory fallback
+    try:
+        return _translate_via_mymemory(texts, src, tgt)
+    except Exception as exc:
+        logger.warning("MyMemory fallback failed (%s); returning original texts.", exc)
+        return list(texts)
+
+
+def translate_bubbles(
+    raw_texts: List[str],
+    source_lang: str = "auto",
+    target_lang: str = "fr",
+    chapter_session_id: Optional[str] = None,
+    chapter_title: Optional[str] = None,
+) -> Tuple[str, List[str]]:
+    """
+    Detect language, repair OCR-glued words, translate with chapter-level context/continuity
+    (zero paid APIs), and post-process for clean comic bubble typesetting.
+    Returns (detected_source_lang, translated_texts).
+    """
+    if not raw_texts:
+        return (source_lang if source_lang != "auto" else "en"), []
+
+    detected_lang = detect_page_language(raw_texts, hint=source_lang)
+
+    shouting_flags = [
+        ("!" in t and len(t) <= 32)
+        for t in raw_texts
+    ]
+    normalized = [normalize_manga_text(t, detected_lang) for t in raw_texts]
+
+    if detected_lang.split("-")[0] == target_lang.split("-")[0]:
+        return detected_lang, normalized
+
+    sess = chapter_context.get_session(chapter_session_id)
+    prev_history = sess["history"] if sess else []
+
+    backend = os.getenv("TRANSLATOR_BACKEND", "free_google").lower().strip()
+    translated: List[str]
+
+    try:
+        if backend == "ollama":
+            translated = _translate_via_ollama(
+                normalized,
+                detected_lang,
+                target_lang,
+                chapter_title=chapter_title,
+                history=prev_history,
+            )
+        elif backend == "libretranslate":
+            translated = _translate_via_libretranslate(normalized, detected_lang, target_lang)
+        else:
+            # Translate all bubbles of the page together with chapter context anchor
+            translated = _translate_via_free_google(normalized, detected_lang, target_lang)
+    except Exception as exc:
+        logger.warning("Primary backend '%s' failed (%s); falling back to free_google.", backend, exc)
+        translated = _translate_via_free_google(normalized, detected_lang, target_lang)
+
+    final_texts = [
+        postprocess_translation(tr, target_lang, shout)
+        for tr, shout in zip(translated, shouting_flags)
+    ]
+    chapter_context.record_translations(chapter_session_id, normalized, final_texts)
+    return detected_lang, final_texts

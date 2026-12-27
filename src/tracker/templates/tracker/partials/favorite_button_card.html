@@ -1,11 +1,11 @@
 <button hx-post="{% url 'tracker:toggle_favorite' user_series.series.slug %}?style=card"
         hx-swap="outerHTML"
-        class="text-xl shrink-0 focus:outline-none transition-transform active:scale-95"
+        class="w-7 h-7 rounded-full bg-black/65 backdrop-blur-md border border-white/10 flex items-center justify-center text-sm focus:outline-none transition-all hover:scale-110 active:scale-95 cursor-pointer"
         title="{% if user_series.is_favorite %}Retirer des favoris{% else %}Ajouter aux favoris{% endif %}"
         aria-label="Favori">
     {% if user_series.is_favorite %}
-    <span class="text-yellow-500">★</span>
+    <span class="text-amber-400">★</span>
     {% else %}
-    <span class="text-base-content/25 hover:text-yellow-500 transition-colors">☆</span>
+    <span class="text-white/60 hover:text-amber-300 transition-colors">☆</span>
     {% endif %}
 </button>

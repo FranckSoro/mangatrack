@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% load custom_filters %}
+
+{% block title %}Notifications — MangaTrack{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto space-y-6 fade-in">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+            <span class="mt-section-bar"></span>
+            <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">Notifications</h1>
+        </div>
+        {% if has_unread %}
+        <form action="{% url 'tracker:mark_all_notifications_read' %}" method="post">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-xs sm:btn-sm btn-ghost rounded-full text-primary">
+                ✓ Tout marquer comme lu
+            </button>
+        </form>
+        {% endif %}
+    </div>
+
+    <div class="space-y-2.5">
+        {% for notification in notifications %}
+        <div class="mt-surface rounded-2xl p-4 flex items-center justify-between gap-4 transition-all {% if not notification.is_read %}border-l-4 border-l-primary bg-primary/5{% endif %}"
+             id="notification-{{ notification.id }}">
+            <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {% if notification.category == 'CHAPTER_UPDATE' %}bg-primary/20 text-primary{% else %}bg-base-300 text-base-content/70{% endif %}">
+                        {% if notification.category == 'CHAPTER_UPDATE' %}Chapitre{% else %}Système{% endif %}
+                    </span>
+                    <span class="text-xs text-base-content/45">{{ notification.created_at|timesdelta }}</span>
+                </div>
+                <p class="text-sm {% if not notification.is_read %}font-semibold{% else %}text-base-content/75{% endif %}">
+                    {{ notification.message }}
+                </p>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+                {% if notification.target_url %}
+                <a href="{{ notification.target_url }}" class="btn btn-xs btn-primary rounded-full px-3">Voir</a>
+                {% endif %}
+                {% if not notification.is_read %}
+                <button hx-post="{% url 'tracker:mark_notification_read' notification.id %}"
+                        hx-target="#notification-{{ notification.id }}"
+                        hx-swap="outerHTML"
+                        class="btn btn-xs btn-ghost rounded-full">
+                    Lu
+                </button>
+                {% endif %}
+            </div>
+        </div>
+        {% empty %}
+        <div class="mt-surface rounded-2xl py-14 px-6 text-center text-sm text-base-content/55">
+            Aucune notification pour le moment.
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if notifications.has_other_pages %}
+    <div class="flex justify-center">
+        <div class="inline-flex items-center gap-2 p-1 rounded-full mt-surface">
+            {% if notifications.has_previous %}
+            <a href="?page={{ notifications.previous_page_number }}" class="px-3.5 py-1.5 rounded-full text-xs font-semibold hover:bg-base-content/10">« Préc.</a>
+            {% endif %}
+            <span class="px-3 text-xs font-mono-num text-base-content/65">{{ notifications.number }} / {{ notifications.paginator.num_pages }}</span>
+            {% if notifications.has_next %}
+            <a href="?page={{ notifications.next_page_number }}" class="px-3.5 py-1.5 rounded-full text-xs font-semibold hover:bg-base-content/10">Suiv. »</a>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

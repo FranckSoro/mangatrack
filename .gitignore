@@ -93,3 +93,4 @@ logs/
 
 free-claude-Code/
 staticfiles/
+translator_service/models/

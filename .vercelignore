@@ -1,0 +1,9 @@
+translator_service/
+.env
+.env.*
+src/config/.env
+src/theme/static_src/node_modules/
+*.log
+*.sqlite3
+__pycache__/
+.pytest_cache/

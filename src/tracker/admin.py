@@ -3,7 +3,7 @@ from django.utils.safestring import mark_safe
 from django.db.models import Count, Avg, Max
 from django.urls import reverse
 from django.utils import timezone
-from .models import Genre, Series, UserSeries, ReadingEntry, ReadingSite
+from .models import Genre, Series, UserSeries, ReadingEntry, ReadingSite, Notification, NotificationPreference
 
 
 @admin.register(Genre)
@@ -222,13 +222,31 @@ class ReadingSiteAdmin(admin.ModelAdmin):
     @admin.display(description='Aperçu')
     def logo_preview(self, obj):
         if obj.logo:
-            return mark_safe(f'<img src="{obj.logo_url()}" style="max-width: 100px; max-height: 100px; object-fit: contain;" />')
+            return mark_safe(f'<img src="{obj.logo_url}" style="max-width: 100px; max-height: 100px; object-fit: contain;" />')
         return 'Aucun logo'
 
     def save_model(self, request, obj, form, change):
         if not change:
             obj.created_by = request.user
         super().save_model(request, obj, form, change)
+
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = ['user', 'category', 'is_read', 'created_at', 'message']
+    list_filter = ['category', 'is_read', 'created_at']
+    search_fields = ['user__username', 'message']
+    raw_id_fields = ['user']
+    readonly_fields = ['created_at']
+    ordering = ['-created_at']
+
+
+@admin.register(NotificationPreference)
+class NotificationPreferenceAdmin(admin.ModelAdmin):
+    list_display = ['user', 'in_app_enabled', 'email_enabled']
+    list_filter = ['in_app_enabled', 'email_enabled']
+    search_fields = ['user__username', 'user__email']
+    raw_id_fields = ['user']
 
 
 # Personnalisation de l'admin site

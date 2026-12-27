@@ -1,454 +1,324 @@
 {% load static %}
 {% load static tailwind_tags %}
 <!DOCTYPE html>
-<html lang="fr" data-theme="light">
+<html lang="fr" data-theme="dark">
 <head>
     <title>{% block title %}MangaTrack{% endblock %}</title>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="ie=edge">
-    <meta name="description" content="MangaTrack - Suivez vos lectures de mangas, manhwas et manhuas">
+    <meta name="description" content="MangaTrack — Suivez et traduisez vos mangas, manhwas et webtoons">
 
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
     <link rel="icon" type="image/x-icon" href="{% static 'img/favicon.ico' %}">
     <link rel="apple-touch-icon" href="{% static 'img/apple-touch-icon.png' %}">
 
+    <!-- Modern Scan-Platform Typography: Plus Jakarta Sans + Inter + JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Prevent flash of wrong theme (Dark-first Obsidian by default) -->
+    <script>
+        (function() {
+            const saved = localStorage.getItem('theme') || 'dark';
+            document.documentElement.setAttribute('data-theme', saved);
+        })();
+    </script>
+
     {% tailwind_css %}
     <!-- HTMX -->
-    <script src="https://unpkg.com/htmx.org@2.0.0" integrity="sha384-wS5l5IKJBvK6sPTKa2WZ1js3d947pvWXbPJ1OmWfEuxLgeHcEbjUUA5i9v5ZkpCw" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" crossorigin="anonymous"></script>
+
     <style>
-        /* Custom scrollbar */
-        ::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
-        }
-        ::-webkit-scrollbar-track {
-            background: hsl(var(--b2));
-        }
-        ::-webkit-scrollbar-thumb {
-            background: hsl(var(--bc) / 0.3);
-            border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: hsl(var(--bc) / 0.5);
-        }
-
-        /* Glassmorphism effect */
-        .glass {
-            background: hsl(var(--b1) / 0.8);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-        }
-
-        /* Smooth transitions */
-        * {
-            transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease;
-        }
-
-        /* Sidebar transition */
-        .sidebar {
-            transition: transform 0.3s ease, width 0.3s ease;
-        }
-
-        /* Card hover effect */
-        .card-hover {
-            transition: transform 0.3s ease, box-shadow 0.3s ease;
-        }
-        .card-hover:hover {
-            transform: translateY(-4px);
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
-        }
-
-        /* Gradient text */
-        .gradient-text {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-        }
-
-        /* Pulse animation */
-        @keyframes pulse-glow {
-            0%, 100% {
-                box-shadow: 0 0 20px rgba(102, 126, 234, 0.4);
-            }
-            50% {
-                box-shadow: 0 0 40px rgba(102, 126, 234, 0.8);
-            }
-        }
-        .pulse-glow {
-            animation: pulse-glow 2s infinite;
-        }
-
-        /* Fade in animation */
-        @keyframes fadeIn {
-            from {
-                opacity: 0;
-                transform: translateY(20px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-        .fade-in {
-            animation: fadeIn 0.5s ease forwards;
-        }
-
-        /* Stagger animation delay */
-        .stagger-1 { animation-delay: 0.1s; }
-        .stagger-2 { animation-delay: 0.2s; }
-        .stagger-3 { animation-delay: 0.3s; }
-        .stagger-4 { animation-delay: 0.4s; }
-        .stagger-5 { animation-delay: 0.5s; }
-
-        /* Skeleton loading */
-        .skeleton {
-            background: linear-gradient(90deg, hsl(var(--b2)) 25%, hsl(var(--b3)) 50%, hsl(var(--b2)) 75%);
-            background-size: 200% 100%;
-            animation: skeleton-loading 1.5s infinite;
-        }
-        @keyframes skeleton-loading {
-            0% { background-position: 200% 0; }
-            100% { background-position: -200% 0; }
-        }
-
-        /* Toast animation */
         @keyframes slideIn {
-            from {
-                transform: translateX(100%);
-                opacity: 0;
-            }
-            to {
-                transform: translateX(0);
-                opacity: 1;
-            }
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
         }
         @keyframes slideOut {
-            from {
-                transform: translateX(0);
-                opacity: 1;
-            }
-            to {
-                transform: translateX(100%);
-                opacity: 0;
-            }
+            from { transform: translateX(0); opacity: 1; }
+            to { transform: translateX(100%); opacity: 0; }
         }
-        .toast-enter {
-            animation: slideIn 0.3s ease forwards;
+        .toast-enter { animation: slideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+        .toast-exit { animation: slideOut 0.25s ease forwards; }
+        #mt-main-header, #mt-mobile-dock {
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+            will-change: transform, opacity;
         }
-        .toast-exit {
-            animation: slideOut 0.3s ease forwards;
+        body.reader-chrome-hidden #mt-main-header {
+            transform: translateY(-115%);
+            opacity: 0;
+            pointer-events: none;
         }
-
-        /* Progress bar animation */
-        .progress-animated {
-            transition: width 0.5s ease;
-        }
-
-        /* Badge glow */
-        .badge-glow {
-            box-shadow: 0 0 10px currentColor;
-        }
-
-        /* Input focus effect */
-        .input-focus-glow:focus {
-            box-shadow: 0 0 0 3px hsl(var(--p) / 0.2);
-        }
-
-        /* Button ripple effect */
-        .btn-ripple {
-            position: relative;
-            overflow: hidden;
-        }
-        .btn-ripple::after {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            background: rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            transform: translate(-50%, -50%);
-            transition: width 0.3s, height 0.3s;
-        }
-        .btn-ripple:active::after {
-            width: 300px;
-            height: 300px;
-        }
-
-        /* Input success state */
-        .input-success {
-            border-color: rgb(25 128 87) !important;
-            box-shadow: 0 0 0 2px rgb(25 128 87 / 0.2) !important;
-        }
-        .input-success:focus {
-            box-shadow: 0 0 0 3px rgb(25 128 87 / 0.3) !important;
-        }
-
-        /* Mobile sidebar overlay */
-        .sidebar-overlay {
-            background: rgba(0, 0, 0, 0.5);
-            backdrop-filter: blur(4px);
-        }
-
-        /* Hide scrollbar for sidebar */
-        .no-scrollbar::-webkit-scrollbar {
-            display: none;
-        }
-        .no-scrollbar {
-            -ms-overflow-style: none;
-            scrollbar-width: none;
-        }
-
-        /* Line clamp for long text */
-        .line-clamp-1 {
-            display: -webkit-box;
-            -webkit-line-clamp: 1;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
-        }
-        .line-clamp-2 {
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
-        }
-        .line-clamp-3 {
-            display: -webkit-box;
-            -webkit-line-clamp: 3;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
+        body.reader-chrome-hidden #mt-mobile-dock {
+            transform: translateY(150%);
+            opacity: 0;
+            pointer-events: none;
         }
     </style>
+    {% block extra_head %}{% endblock %}
 </head>
 
-<body class="bg-base-200 min-h-screen" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+<body class="bg-base-200 text-base-content min-h-screen flex flex-col selection:bg-primary/30 selection:text-white"
+      hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+
     <!-- Toast Container -->
-    <div id="toast-container" class="fixed top-4 right-4 z-[100] flex flex-col gap-2"></div>
+    <div id="toast-container" class="fixed top-20 right-4 z-[100] flex flex-col gap-2 max-w-sm"></div>
 
-    <!-- Mobile Sidebar Overlay -->
-    <div id="sidebar-overlay" class="fixed inset-0 sidebar-overlay z-40 hidden lg:hidden" onclick="toggleSidebar()"></div>
-
-    <!-- Sidebar -->
-    <aside id="sidebar" class="fixed left-0 top-0 h-full w-64 glass shadow-xl z-50 sidebar -translate-x-full lg:translate-x-0">
-        <div class="flex flex-col h-full">
-            <!-- Logo -->
-            <div class="p-6 border-b border-base-300">
-                <a href="{% url 'tracker:dashboard' %}" class="flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-primary to-secondary flex items-center justify-center text-white font-bold text-xl shadow-lg">
+    <!-- Sticky Glassmorphism Topbar (No 256px Sidebar — 100% Width for Covers & Reader) -->
+    <header id="mt-main-header" class="sticky top-0 z-40 mt-topbar">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+            <!-- Left: Brand + Primary Nav -->
+            <div class="flex items-center gap-4 lg:gap-6 shrink-0">
+                <a href="{% if user.is_authenticated %}{% url 'tracker:dashboard' %}{% else %}{% url 'tracker:login' %}{% endif %}"
+                   class="flex items-center gap-2.5 shrink-0 group">
+                    <div class="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white font-display font-extrabold text-base group-hover:opacity-90 transition-opacity">
                         M
                     </div>
-                    <span class="text-2xl font-bold gradient-text">MangaTrack</span>
+                    <span class="font-display font-extrabold text-xl tracking-tight whitespace-nowrap">
+                        Manga<span class="text-primary">Track</span>
+                    </span>
                 </a>
+
+                {% if user.is_authenticated %}
+                <nav class="hidden md:flex items-center gap-0.5 lg:gap-1 shrink-0" aria-label="Navigation principale">
+                    {% with url_name=request.resolver_match.url_name app_name=request.resolver_match.app_name %}
+                    <a href="{% url 'tracker:dashboard' %}"
+                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'dashboard' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        Accueil
+                    </a>
+                    <a href="{% url 'tracker:library' %}"
+                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'library' or url_name == 'series_detail' or url_name == 'add_series' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        Bibliothèque
+                    </a>
+                    <a href="{% url 'translator:home' %}"
+                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 {% if app_name == 'translator' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
+                        </svg>
+                        Traducteur
+                    </a>
+                    <a href="{% url 'tracker:reading_history_global' %}"
+                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'reading_history_global' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        Historique
+                    </a>
+                    <a href="{% url 'tracker:list_sites' %}"
+                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'list_sites' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        Où lire
+                    </a>
+                    {% endwith %}
+                </nav>
+                {% endif %}
             </div>
 
-            <!-- Navigation -->
-            <nav class="flex-1 p-4 overflow-y-auto no-scrollbar">
-                <ul class="space-y-2">
-                    {% if user.is_authenticated %}
-                        <li>
-                            <a href="{% url 'tracker:dashboard' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path>
-                                </svg>
-                                <span class="font-medium">Dashboard</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:library' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
-                                </svg>
-                                <span class="font-medium">Bibliothèque</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:reading_history_global' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                                </svg>
-                                <span class="font-medium">Historique</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:list_sites' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"></path>
-                                </svg>
-                                <span class="font-medium">Où lire</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:profile' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
-                                </svg>
-                                <span class="font-medium">Profil</span>
-                            </a>
-                        </li>
-                        <li class="pt-4">
-                            <div class="px-4 py-2 text-xs font-semibold text-base-content/50 uppercase tracking-wider">Actions</div>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:add_series' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-primary to-secondary text-white hover:opacity-90 transition-all duration-200 shadow-lg hover:shadow-xl">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-                                </svg>
-                                <span class="font-medium">Ajouter une série</span>
-                            </a>
-                        </li>
-                        {% if user.is_superuser %}
-                        <li>
-                            <a href="{% url 'tracker:add_site' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-primary to-secondary text-white hover:opacity-90 transition-all duration-200 shadow-lg hover:shadow-xl">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"></path>
-                                </svg>
-                                <span class="font-medium">Ajouter un site</span>
-                            </a>
-                        </li>
-                        {% endif %}
-                    {% else %}
-                        <li>
-                            <a href="{% url 'tracker:login' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-base-200 transition-all duration-200 group">
-                                <svg class="w-5 h-5 text-base-content/70 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"></path>
-                                </svg>
-                                <span class="font-medium">Connexion</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{% url 'tracker:register' %}" class="flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-primary to-secondary text-white hover:opacity-90 transition-all duration-200 shadow-lg hover:shadow-xl">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path>
-                                </svg>
-                                <span class="font-medium">S'inscrire</span>
-                            </a>
-                        </li>
-                    {% endif %}
-                </ul>
-            </nav>
+            <!-- Right: Quick Search (Ctrl K), Add Series, Theme, Notifications, Profile -->
+            <div class="flex items-center gap-2 shrink-0">
+                {% if user.is_authenticated %}
+                <!-- Quick Search Pill (Ctrl K) -->
+                <form action="{% url 'tracker:library' %}" method="get" class="hidden xl:flex items-center relative">
+                    <svg class="w-4 h-4 text-base-content/45 absolute left-3.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                    </svg>
+                    <input
+                        id="global-search-input"
+                        type="search"
+                        name="search"
+                        value="{{ request.GET.search|default:'' }}"
+                        placeholder="Rechercher…"
+                        class="w-48 2xl:w-60 h-9 pl-9 pr-12 rounded-full text-sm bg-base-100/80 border border-base-content/10 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition-all placeholder:text-base-content/40"
+                    />
+                    <kbd class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono-num text-base-content/45 bg-base-300/80 rounded absolute right-2.5 pointer-events-none">Ctrl K</kbd>
+                </form>
 
-            <!-- User Section -->
-            {% if user.is_authenticated %}
-            <div class="p-4 border-t border-base-300">
-                <div class="flex items-center gap-3 p-3 rounded-xl bg-base-200/50">
-                    <div class="w-10 h-10 rounded-full overflow-hidden ring-2 ring-primary/20">
-                        <img src="https://ui-avatars.com/api/?name={{ user.username|urlencode }}&background=667eea&color=fff&size=100" alt="{{ user.username }}" class="w-full h-full object-cover" />
-                    </div>
-                    <div class="flex-1 min-w-0">
-                        <p class="font-medium truncate">{{ user.username }}</p>
-                        <p class="text-xs text-base-content/50">Lecteur passionné</p>
-                    </div>
-                    <form action="{% url 'tracker:logout' %}" method="post" class="p-2 rounded-lg hover:bg-base-300 transition-colors" title="Déconnexion">
-                        {% csrf_token %}
-                        <button type="submit" class="p-0 bg-transparent border-0 cursor-pointer">
-                            <svg class="w-5 h-5 text-base-content/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path>
-                            </svg>
-                        </button>
-                    </form>
-                </div>
-            </div>
-            {% endif %}
-        </div>
-    </aside>
+                <!-- Quick Add Series -->
+                <a href="{% url 'tracker:add_series' %}"
+                   class="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-primary hover:bg-primary/90 text-white text-xs font-semibold transition-all active:scale-95"
+                   title="Ajouter une série">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"></path>
+                    </svg>
+                    <span class="hidden xl:inline">Ajouter</span>
+                </a>
+                {% endif %}
 
-    <!-- Main Content -->
-    <div class="lg:ml-64 min-h-screen flex flex-col">
-        <!-- Top Bar -->
-        <header class="sticky top-0 z-30 glass shadow-sm">
-            <div class="flex items-center justify-between px-4 lg:px-8 py-4">
-                <!-- Mobile Menu Button -->
-                <button onclick="toggleSidebar()" class="lg:hidden p-2 rounded-lg hover:bg-base-200 transition-colors">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+                <!-- Theme Toggle (Dark-First / Light) -->
+                <button onclick="toggleTheme()"
+                        class="w-9 h-9 rounded-full flex items-center justify-center text-base-content/75 hover:text-base-content hover:bg-base-content/10 transition-colors cursor-pointer"
+                        title="Basculer thème Sombre / Clair"
+                        aria-label="Changer de thème">
+                    <svg id="theme-icon-light" class="w-5 h-5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path>
+                    </svg>
+                    <svg id="theme-icon-dark" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path>
                     </svg>
                 </button>
 
-                <!-- Page Title -->
-                <h1 class="text-xl font-bold hidden sm:block">{% block page_title %}{% endblock %}</h1>
-
-                <!-- Right Actions -->
-                <div class="flex items-center gap-2">
-                    <!-- Dark Mode Toggle -->
-                    <button onclick="toggleTheme()" class="p-2 rounded-lg hover:bg-base-200 transition-colors" title="Changer de thème">
-                        <svg id="theme-icon-light" class="w-5 h-5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path>
-                        </svg>
-                        <svg id="theme-icon-dark" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path>
-                        </svg>
-                    </button>
-
-                    <!-- Notifications -->
-                    {% if user.is_authenticated %}
-                    <button class="p-2 rounded-lg hover:bg-base-200 transition-colors relative" title="Notifications">
+                {% if user.is_authenticated %}
+                <!-- Notifications -->
+                <div class="relative" id="notifications-container">
+                    <button
+                        hx-get="{% url 'tracker:notifications_dropdown' %}"
+                        hx-target="#notifications-dropdown-content"
+                        hx-trigger="click"
+                        class="w-9 h-9 rounded-full flex items-center justify-center text-base-content/75 hover:text-base-content hover:bg-base-content/10 transition-colors relative cursor-pointer"
+                        title="Notifications"
+                        aria-label="Notifications">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path>
                         </svg>
-                        <span class="absolute top-1 right-1 w-2 h-2 bg-primary rounded-full"></span>
+                        <span id="notification-badge-wrapper">
+                        {% if unread_notifications_count > 0 %}
+                            <span id="notification-badge"
+                                  class="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 bg-accent text-white text-[10px] font-mono-num flex items-center justify-center rounded-full font-bold ring-2 ring-base-200 z-10">
+                                {{ unread_notifications_count }}
+                            </span>
+                        {% endif %}
+                        </span>
                     </button>
-                    {% endif %}
+                    <div id="notifications-dropdown-content" class="absolute right-0 top-full mt-2"></div>
                 </div>
-            </div>
-        </header>
 
-        <!-- Messages -->
-        {% if messages %}
-        <div class="container mx-auto px-4 lg:px-8 py-4">
-            {% for message in messages %}
-            <div class="alert alert-{{ message.tags }} mb-2 fade-in shadow-lg" data-message="{{ message }}">
-                <span>{{ message }}</span>
-                <button onclick="this.parentElement.remove()" class="btn btn-sm btn-ghost btn-circle">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-                    </svg>
-                </button>
-            </div>
-            {% endfor %}
-        </div>
-        {% endif %}
-
-        <!-- Main Content -->
-        <main class="flex-1 p-4 lg:p-8">
-            {% block content %}{% endblock %}
-        </main>
-
-        <!-- Footer -->
-        <footer class="glass border-t border-base-300 mt-auto">
-            <div class="container mx-auto px-4 lg:px-8 py-6">
-                <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
-                    <p class="text-sm text-base-content/70">
-                        MangaTrack © {% now "Y" %} — Suivez vos lectures de mangas, manhwas et manhuas
-                    </p>
-                    <div class="flex items-center gap-4">
-                        <a href="#" class="text-sm text-base-content/70 hover:text-primary transition-colors">Tous droits reserves.</a>
+                <!-- User Profile Dropdown -->
+                <div class="dropdown dropdown-end">
+                    <div tabindex="0" role="button" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-base-100/80 border border-base-content/10 hover:border-primary/50 transition-all cursor-pointer">
+                        <div class="w-7 h-7 rounded-full overflow-hidden ring-1 ring-base-content/20">
+                            <img src="https://ui-avatars.com/api/?name={{ user.username|urlencode }}&background=e11d48&color=fff&size=80" alt="{{ user.username }}" class="w-full h-full object-cover" />
+                        </div>
+                        <span class="hidden sm:inline text-xs font-semibold max-w-[96px] truncate">{{ user.username }}</span>
                     </div>
+                    <ul tabindex="0" class="dropdown-content menu z-[60] mt-2 w-56 p-2 rounded-2xl mt-surface shadow-2xl space-y-1">
+                        <li class="px-3 py-2 border-b border-base-content/10 mb-1 pointer-events-none">
+                            <div class="flex flex-col items-start gap-0 p-0">
+                                <span class="font-semibold text-sm">{{ user.username }}</span>
+                                <span class="text-xs text-base-content/50 truncate max-w-full">{{ user.email|default:"Lecteur MangaTrack" }}</span>
+                            </div>
+                        </li>
+                        <li><a href="{% url 'tracker:profile' %}" class="rounded-xl text-sm">Mon Profil</a></li>
+                        <li><a href="{% url 'tracker:add_series' %}" class="rounded-xl text-sm">Ajouter une série</a></li>
+                        {% if user.is_superuser %}
+                        <li><a href="{% url 'tracker:add_site' %}" class="rounded-xl text-sm">Ajouter un site</a></li>
+                        {% endif %}
+                        <li><a href="{% url 'tracker:notifications_list' %}" class="rounded-xl text-sm">Notifications</a></li>
+                        <li class="pt-1 border-t border-base-content/10">
+                            <form action="{% url 'tracker:logout' %}" method="post" class="p-0">
+                                {% csrf_token %}
+                                <button type="submit" class="w-full text-left px-3 py-2 rounded-xl text-sm text-error hover:bg-error/10 cursor-pointer">
+                                    Déconnexion
+                                </button>
+                            </form>
+                        </li>
+                    </ul>
                 </div>
+                {% else %}
+                <a href="{% url 'tracker:login' %}" class="px-4 py-2 rounded-full text-sm font-medium text-base-content/80 hover:text-base-content transition-colors">
+                    Connexion
+                </a>
+                <a href="{% url 'tracker:register' %}" class="px-4 py-2 rounded-full bg-primary hover:bg-primary/90 text-white text-sm font-semibold transition-all">
+                    S'inscrire
+                </a>
+                {% endif %}
             </div>
-        </footer>
+        </div>
+    </header>
+
+    <!-- Django Flash Messages -->
+    {% if messages %}
+    <div class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+        {% for message in messages %}
+        <div class="alert alert-{{ message.tags }} mb-2 fade-in rounded-2xl shadow-lg border border-base-content/10" data-message="{{ message }}">
+            <span class="text-sm font-medium">{{ message }}</span>
+            <button onclick="this.parentElement.remove()" class="btn btn-xs btn-ghost btn-circle">✕</button>
+        </div>
+        {% endfor %}
     </div>
+    {% endif %}
+
+    <!-- Main Full-Width Container -->
+    <main class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 md:pb-12">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Footer -->
+    <footer class="border-t border-base-content/8 bg-base-100/40 mt-auto pb-24 md:pb-0">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-base-content/55">
+            <div class="flex items-center gap-2">
+                <span class="font-display font-bold text-base-content/85">MangaTrack</span>
+                <span>•</span>
+                <span>© {% now "Y" %} — Suivi & traduction de mangas, manhwas et webtoons</span>
+            </div>
+            <div class="flex items-center gap-4">
+                {% if user.is_authenticated %}
+                <a href="{% url 'tracker:library' %}" class="hover:text-primary transition-colors">Bibliothèque</a>
+                <a href="{% url 'translator:home' %}" class="hover:text-primary transition-colors">Traducteur</a>
+                <a href="{% url 'tracker:list_sites' %}" class="hover:text-primary transition-colors">Où lire</a>
+                {% endif %}
+            </div>
+        </div>
+    </footer>
+
+    <!-- Floating Mobile Pill Dock (AniVerse / RimuComics Pattern) -->
+    {% if user.is_authenticated %}
+    <nav id="mt-mobile-dock" class="md:hidden fixed bottom-4 inset-x-4 z-50 flex justify-center pointer-events-none" aria-label="Navigation mobile">
+        {% with url_name=request.resolver_match.url_name app_name=request.resolver_match.app_name %}
+        <div class="pointer-events-auto mt-dock rounded-full px-2.5 py-2 flex items-center gap-1">
+            <a href="{% url 'tracker:dashboard' %}"
+               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'dashboard' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Accueil">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path>
+                </svg>
+            </a>
+            <a href="{% url 'tracker:library' %}"
+               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'library' or url_name == 'series_detail' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Bibliothèque">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+                </svg>
+            </a>
+            <a href="{% url 'translator:home' %}"
+               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if app_name == 'translator' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Traducteur">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
+                </svg>
+            </a>
+            <a href="{% url 'tracker:reading_history_global' %}"
+               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'reading_history_global' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Historique">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                </svg>
+            </a>
+            <a href="{% url 'tracker:profile' %}"
+               class="flex flex-col items-center justify-center w-14 h-11 rounded-full transition-all {% if url_name == 'profile' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Profil">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
+                </svg>
+            </a>
+        </div>
+        {% endwith %}
+    </nav>
+    {% endif %}
 
     <script>
-        // Theme Toggle
         function toggleTheme() {
             const html = document.documentElement;
-            const currentTheme = html.getAttribute('data-theme');
-            const newTheme = currentTheme === 'light' ? 'dark' : 'light';
-
-            html.setAttribute('data-theme', newTheme);
-            localStorage.setItem('theme', newTheme);
-            updateThemeIcon(newTheme);
+            const current = html.getAttribute('data-theme') || 'dark';
+            const next = current === 'dark' ? 'light' : 'dark';
+            html.setAttribute('data-theme', next);
+            localStorage.setItem('theme', next);
+            updateThemeIcon(next);
         }
 
         function updateThemeIcon(theme) {
             const lightIcon = document.getElementById('theme-icon-light');
             const darkIcon = document.getElementById('theme-icon-dark');
-
-            if (theme === 'light') {
+            if (!lightIcon || !darkIcon) return;
+            // In dark mode show Sun icon (switch to light); in light mode show Moon icon (switch to dark)
+            if (theme === 'dark') {
                 lightIcon.classList.remove('hidden');
                 darkIcon.classList.add('hidden');
             } else {
@@ -457,76 +327,68 @@
             }
         }
 
-        // Initialize theme
         (function() {
-            const savedTheme = localStorage.getItem('theme') || 'light';
-            document.documentElement.setAttribute('data-theme', savedTheme);
-            updateThemeIcon(savedTheme);
+            const saved = localStorage.getItem('theme') || 'dark';
+            document.documentElement.setAttribute('data-theme', saved);
+            updateThemeIcon(saved);
         })();
 
-        // Sidebar Toggle
-        function toggleSidebar() {
-            const sidebar = document.getElementById('sidebar');
-            const overlay = document.getElementById('sidebar-overlay');
-
-            sidebar.classList.toggle('-translate-x-full');
-            overlay.classList.toggle('hidden');
-        }
+        // Ctrl+K / Cmd+K quick search shortcut (AniVerse-style)
+        document.addEventListener('keydown', function(e) {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                const input = document.getElementById('global-search-input');
+                if (input) {
+                    e.preventDefault();
+                    input.focus();
+                    input.select();
+                }
+            }
+        });
 
         // Toast Notifications
         function showToast(message, type = 'info') {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
-
             const alertClass = type === 'success' ? 'alert-success' :
                               type === 'error' ? 'alert-error' :
                               type === 'warning' ? 'alert-warning' : 'alert-info';
 
-            toast.className = `alert ${alertClass} shadow-lg toast-enter`;
+            toast.className = `alert ${alertClass} shadow-2xl rounded-2xl text-sm toast-enter`;
             toast.innerHTML = `
                 <span>${message}</span>
-                <button onclick="this.parentElement.remove()" class="btn btn-sm btn-ghost btn-circle">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-                    </svg>
-                </button>
+                <button onclick="this.parentElement.remove()" class="btn btn-xs btn-ghost btn-circle">✕</button>
             `;
-
             container.appendChild(toast);
 
             setTimeout(() => {
                 toast.classList.remove('toast-enter');
                 toast.classList.add('toast-exit');
-                setTimeout(() => toast.remove(), 300);
-            }, 3000);
+                setTimeout(() => toast.remove(), 260);
+            }, 3200);
         }
 
-        // Event listener for HTMX triggered toasts
         document.body.addEventListener('showToast', function(evt) {
-            showToast(evt.detail.message, evt.detail.type);
+            if (evt.detail) showToast(evt.detail.message, evt.detail.type);
         });
 
-        // Auto-dismiss Django messages
         document.addEventListener('DOMContentLoaded', function() {
-            const alerts = document.querySelectorAll('[data-message]');
-            alerts.forEach(alert => {
+            document.querySelectorAll('[data-message]').forEach(alert => {
                 setTimeout(() => {
                     alert.style.opacity = '0';
-                    alert.style.transform = 'translateX(100%)';
+                    alert.style.transform = 'translateY(-8px)';
+                    alert.style.transition = 'opacity 0.3s, transform 0.3s';
                     setTimeout(() => alert.remove(), 300);
-                }, 5000);
+                }, 4500);
             });
         });
 
-        // Smooth scroll
-        document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-            anchor.addEventListener('click', function (e) {
-                e.preventDefault();
-                const target = document.querySelector(this.getAttribute('href'));
-                if (target) {
-                    target.scrollIntoView({ behavior: 'smooth' });
-                }
-            });
+        // Close notifications dropdown on outside click
+        document.addEventListener('click', function(event) {
+            const container = document.getElementById('notifications-container');
+            const content = document.getElementById('notifications-dropdown-content');
+            if (container && content && !container.contains(event.target)) {
+                content.innerHTML = '';
+            }
         });
     </script>
 </body>

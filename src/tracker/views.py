@@ -1,3 +1,7 @@
+from decimal import Decimal, InvalidOperation
+import json
+from datetime import timedelta
+
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import login
@@ -10,9 +14,31 @@ from django.contrib import messages
 from django.core.paginator import Paginator
 from django import forms
 from django.conf import settings
+from django.utils import timezone
+from django.utils.text import slugify
+from django.views.decorators.http import require_GET, require_POST
 
-from .models import Series, UserSeries, ReadingEntry, Genre, ReadingSite
-from .forms import SeriesForm, UserSeriesForm, ReadingEntryForm, ReadingSiteForm, ProfileForm, CustomPasswordChangeForm
+from .models import (
+    Series,
+    UserSeries,
+    ReadingEntry,
+    Genre,
+    ReadingSite,
+    Notification,
+    NotificationPreference,
+    format_chapter_value,
+)
+from .anilist import search_anilist_manga, fetch_anilist_media
+from .forms import (
+    SeriesForm,
+    UserSeriesForm,
+    ReadingEntryForm,
+    ReadingSiteForm,
+    ProfileForm,
+    CustomPasswordChangeForm,
+    NotificationPreferenceForm,
+)
+from .utils import create_chapter_notifications
 
 
 class CustomUserCreationForm(UserCreationForm):
@@ -53,12 +79,44 @@ def dashboard(request):
     ).aggregate(avg=Avg('score'))['avg']
 
     # Activité récente
-    recent_entries = ReadingEntry.objects.filter(
-        user_series__user=user
-    ).select_related('user_series__series')[:5]
+    recent_entries = list(
+        ReadingEntry.objects.filter(user_series__user=user)
+        .select_related('user_series__series')[:6]
+    )
+
+    # Séries en cours (pour carrousel "Reprendre la lecture" façon site de scans)
+    ongoing_series = list(
+        UserSeries.objects.filter(user=user, status='en_cours')
+        .select_related('series')
+        .annotate(last_chapter=Max('reading_entries__chapter_number'))
+        .order_by('-added_at')[:10]
+    )
 
     # Favoris
-    favorites = UserSeries.objects.filter(user=user, is_favorite=True)[:4]
+    favorites = list(
+        UserSeries.objects.filter(user=user, is_favorite=True)
+        .select_related('series')
+        .annotate(last_chapter=Max('reading_entries__chapter_number'))[:6]
+    )
+
+    # Série Spotlight pour le Hero (dernière lue, sinon première en cours ou premier favori)
+    spotlight_series = None
+    spotlight_chapter = Decimal('0')
+    spotlight_next_chapter = Decimal('1')
+    spotlight_next_translate_url = None
+    if recent_entries:
+        spotlight_series = recent_entries[0].user_series
+        spotlight_chapter = recent_entries[0].chapter_number
+    elif ongoing_series:
+        spotlight_series = ongoing_series[0]
+        spotlight_chapter = ongoing_series[0].last_chapter or Decimal('0')
+    elif favorites:
+        spotlight_series = favorites[0]
+        spotlight_chapter = favorites[0].last_chapter or Decimal('0')
+
+    if spotlight_series:
+        spotlight_next_chapter = spotlight_series.next_chapter_number(spotlight_chapter)
+        spotlight_next_translate_url = spotlight_series.resolve_next_chapter_url(spotlight_chapter)
 
     context = {
         'total_series': total_series,
@@ -66,7 +124,12 @@ def dashboard(request):
         'status_stats': {s['status']: s['count'] for s in status_stats},
         'avg_score': round(avg_score, 1) if avg_score else None,
         'recent_entries': recent_entries,
+        'ongoing_series': ongoing_series,
         'favorites': favorites,
+        'spotlight_series': spotlight_series,
+        'spotlight_chapter': spotlight_chapter,
+        'spotlight_next_chapter': spotlight_next_chapter,
+        'spotlight_next_translate_url': spotlight_next_translate_url,
     }
 
     return render(request, 'tracker/dashboard.html', context)
@@ -135,7 +198,8 @@ def library(request):
 
 @login_required
 def add_series(request):
-    """Ajouter une nouvelle série"""
+    """Ajouter une nouvelle série (recherche 1-clic AniList/Catalogue ou création manuelle)."""
+    prefill_query = request.GET.get('q', '').strip()
     if request.method == 'POST':
         form = SeriesForm(request.POST, request.FILES)
         if form.is_valid():
@@ -144,19 +208,170 @@ def add_series(request):
             series.save()
             form.save_m2m()
 
-            # Créer l'entrée UserSeries
-            user_series = UserSeries.objects.create(
+            UserSeries.objects.get_or_create(
                 user=request.user,
                 series=series,
-                status='en_cours'
+                defaults={'status': 'en_cours'},
             )
 
             messages.success(request, f"{series.title} a été ajoutée à votre bibliothèque !")
             return redirect('tracker:series_detail', slug=series.slug)
     else:
-        form = SeriesForm()
+        form = SeriesForm(initial={'title': prefill_query} if prefill_query else None)
 
-    return render(request, 'tracker/series_form.html', {'form': form, 'action': 'add'})
+    return render(
+        request,
+        'tracker/series_form.html',
+        {'form': form, 'action': 'add', 'prefill_query': prefill_query},
+    )
+
+
+@login_required
+@require_GET
+def search_catalog(request):
+    """Recherche HTMX instantanée dans le catalogue local MangaTrack + AniList GraphQL."""
+    q = (request.GET.get('q') or '').strip()
+    if len(q) < 2:
+        return render(request, 'tracker/partials/catalog_search_results.html', {'query': q, 'results': []})
+
+    user_series_ids = set(
+        UserSeries.objects.filter(user=request.user).values_list('series_id', flat=True)
+    )
+    user_anilist_ids = set(
+        UserSeries.objects.filter(user=request.user, series__anilist_id__isnull=False)
+        .values_list('series__anilist_id', flat=True)
+    )
+
+    results = []
+    seen_anilist = set()
+
+    # 1. Catalogue local partagé MangaTrack (instantané, zéro requête réseau)
+    local_matches = Series.objects.filter(title__icontains=q).prefetch_related('genres')[:6]
+    for s in local_matches:
+        if s.anilist_id:
+            seen_anilist.add(s.anilist_id)
+        results.append({
+            'source': 'local',
+            'series_id': s.id,
+            'series_slug': s.slug,
+            'anilist_id': s.anilist_id,
+            'title': s.title,
+            'alt_title': '',
+            'series_type_label': s.get_series_type_display(),
+            'author': s.author or 'Auteur inconnu',
+            'total_chapters': s.total_chapters,
+            'cover_url': s.cover_url or '',
+            'genres': [g.name for g in s.genres.all()[:4]],
+            'in_library': (s.id in user_series_ids) or (s.anilist_id in user_anilist_ids if s.anilist_id else False),
+        })
+
+    # 2. API publique gratuite AniList GraphQL (avec cache 10 min)
+    for item in search_anilist_manga(q, per_page=10):
+        aid = item['anilist_id']
+        if aid in seen_anilist:
+            continue
+        seen_anilist.add(aid)
+        existing_local = Series.objects.filter(anilist_id=aid).first()
+        results.append({
+            'source': 'anilist',
+            'series_id': existing_local.id if existing_local else None,
+            'series_slug': existing_local.slug if existing_local else None,
+            'anilist_id': aid,
+            'title': item['title'],
+            'alt_title': item.get('alt_title', ''),
+            'series_type_label': item['series_type_label'],
+            'author': item['author'],
+            'total_chapters': item['total_chapters'],
+            'cover_url': item['cover_url'],
+            'genres': item['genres'][:4],
+            'in_library': (aid in user_anilist_ids) or (existing_local.id in user_series_ids if existing_local else False),
+        })
+
+    return render(
+        request,
+        'tracker/partials/catalog_search_results.html',
+        {'query': q, 'results': results[:12]},
+    )
+
+
+@login_required
+@require_POST
+def import_catalog_series(request):
+    """Ajoute en 1 clic une série depuis le catalogue local ou AniList (zéro doublon, zéro upload S3)."""
+    series_id = request.POST.get('series_id')
+    anilist_id_raw = request.POST.get('anilist_id')
+    series = None
+
+    if series_id:
+        series = Series.objects.filter(pk=series_id).first()
+
+    if series is None and anilist_id_raw:
+        try:
+            aid = int(anilist_id_raw)
+        except (TypeError, ValueError):
+            aid = None
+
+        if aid:
+            series = Series.objects.filter(anilist_id=aid).first()
+            if series is None:
+                media = fetch_anilist_media(aid)
+                if not media:
+                    if request.headers.get('HX-Request'):
+                        resp = render(
+                            request,
+                            'tracker/partials/catalog_import_button.html',
+                            {'error': 'Impossible de récupérer la fiche AniList.'},
+                        )
+                        resp['HX-Trigger'] = json.dumps({
+                            'showToast': {'message': 'Erreur AniList, réessayez.', 'type': 'error'}
+                        })
+                        return resp
+                    messages.error(request, "Impossible de récupérer cette série depuis AniList.")
+                    return redirect('tracker:add_series')
+
+                series = Series.objects.create(
+                    title=media['title'],
+                    series_type=media['series_type'],
+                    author=media['author'],
+                    cover_external_url=media['cover_url'],
+                    banner_url=media['banner_url'],
+                    synopsis=media['synopsis'],
+                    anilist_id=aid,
+                    total_chapters=media['total_chapters'],
+                    created_by=request.user,
+                )
+                for g_name in media.get('genres', []):
+                    g_slug = slugify(g_name)
+                    if not g_slug:
+                        continue
+                    genre_obj, _ = Genre.objects.get_or_create(
+                        slug=g_slug,
+                        defaults={'name': g_name[:100]},
+                    )
+                    series.genres.add(genre_obj)
+
+    if series is None:
+        messages.error(request, "Série introuvable.")
+        return redirect('tracker:add_series')
+
+    user_series, created = UserSeries.objects.get_or_create(
+        user=request.user,
+        series=series,
+        defaults={'status': 'en_cours'},
+    )
+
+    if request.headers.get('HX-Request'):
+        resp = render(
+            request,
+            'tracker/partials/catalog_import_button.html',
+            {'added': True, 'series': series},
+        )
+        msg = f"{series.title} ajoutée à votre bibliothèque !" if created else f"{series.title} est déjà dans votre bibliothèque."
+        resp['HX-Trigger'] = json.dumps({'showToast': {'message': msg, 'type': 'success'}})
+        return resp
+
+    messages.success(request, f"{series.title} a été ajoutée à votre bibliothèque !")
+    return redirect('tracker:series_detail', slug=series.slug)
 
 
 @login_required
@@ -171,7 +386,7 @@ def series_detail(request, slug):
 
     # Dernier chapitre lu
     last_entry = user_series.reading_entries.order_by('-chapter_number').first()
-    last_chapter = last_entry.chapter_number if last_entry else 0
+    last_chapter = last_entry.chapter_number if last_entry else Decimal('0')
 
     # Historique récent (pagination)
     history = user_series.reading_entries.order_by('-read_at')[:20]
@@ -182,6 +397,10 @@ def series_detail(request, slug):
     context = {
         'user_series': user_series,
         'last_chapter': last_chapter,
+        'next_chapter': user_series.next_chapter_number(last_chapter),
+        'next_translate_url': user_series.resolve_next_chapter_url(last_chapter),
+        'status_choices': UserSeries.STATUS_CHOICES,
+        'score_range': range(1, 11),
         'history': history,
         'chapter_form': chapter_form,
     }
@@ -221,10 +440,20 @@ def edit_series(request, slug):
         user=request.user
     )
 
+    if series.created_by != request.user and not request.user.is_superuser:
+        messages.error(request, "Vous n'avez pas la permission de modifier les informations partagées de cette série.")
+        return redirect('tracker:series_detail', slug=slug)
+
     if request.method == 'POST':
+        old_chapters = series.total_chapters
         form = SeriesForm(request.POST, request.FILES, instance=series)
         if form.is_valid():
             form.save()
+            new_chapters = series.total_chapters
+
+            # Déclencher les notifications si le nombre de chapitres a augmenté
+            create_chapter_notifications(series, old_chapters, new_chapters)
+
             messages.success(request, f"Les informations de {series.title} ont été mises à jour !")
             return redirect('tracker:series_detail', slug=slug)
     else:
@@ -276,9 +505,19 @@ def toggle_favorite(request, slug):
     return redirect('tracker:series_detail', slug=slug)
 
 
+def _auto_complete_if_finished(user_series: UserSeries, chapter_number: Decimal) -> bool:
+    """Passe automatiquement la série en 'Terminé' si total_chapters est atteint."""
+    total = user_series.series.total_chapters
+    if total and chapter_number >= Decimal(total) and user_series.status != 'termine':
+        user_series.status = 'termine'
+        user_series.save(update_fields=['status'])
+        return True
+    return False
+
+
 @login_required
 def add_chapter(request, slug):
-    """Ajouter un chapitre lu"""
+    """Ajouter un chapitre lu (entier ou décimal ex. 12.5)."""
     series = get_object_or_404(Series, slug=slug)
     user_series = get_object_or_404(
         UserSeries.objects.select_related('series'),
@@ -286,9 +525,8 @@ def add_chapter(request, slug):
         user=request.user
     )
 
-    # Récupérer les infos existantes (au cas où la validation échouerait)
     last_entry = user_series.reading_entries.order_by('-chapter_number').first()
-    last_chapter = last_entry.chapter_number if last_entry else 0
+    last_chapter = last_entry.chapter_number if last_entry else Decimal('0')
 
     if request.method == 'POST':
         form = ReadingEntryForm(request.POST)
@@ -297,30 +535,27 @@ def add_chapter(request, slug):
             entry.user_series = user_series
             entry.save()
 
-            # Re-calculer après ajout
+            auto_finished = _auto_complete_if_finished(user_series, entry.chapter_number)
+
             last_entry = user_series.reading_entries.order_by('-chapter_number').first()
-            last_chapter = last_entry.chapter_number if last_entry else 0
+            last_chapter = last_entry.chapter_number if last_entry else Decimal('0')
             history = user_series.reading_entries.order_by('-read_at')[:20]
+            ch_label = format_chapter_value(entry.chapter_number)
 
             if request.headers.get('HX-Request'):
                 context = {
                     'user_series': user_series,
                     'last_chapter': last_chapter,
+                    'next_chapter': user_series.next_chapter_number(last_chapter),
                     'history': history,
                     'chapter_form': ReadingEntryForm(),
                 }
-                import json
                 response = render(request, 'tracker/partials/add_chapter_response.html', context)
-                trigger_data = {
-                    "showToast": {
-                        "message": f"Chapitre {entry.chapter_number} enregistré !",
-                        "type": "success"
-                    }
-                }
-                response['HX-Trigger'] = json.dumps(trigger_data)
+                msg = f"Chapitre {ch_label} enregistré — Série marquée Terminée !" if auto_finished else f"Chapitre {ch_label} enregistré !"
+                response['HX-Trigger'] = json.dumps({"showToast": {"message": msg, "type": "success"}})
                 return response
 
-            messages.success(request, f"Chapitre {entry.chapter_number} enregistré !")
+            messages.success(request, f"Chapitre {ch_label} enregistré !")
             return redirect('tracker:series_detail', slug=slug)
         else:
             if request.headers.get('HX-Request'):
@@ -328,19 +563,149 @@ def add_chapter(request, slug):
                     'user_series': user_series,
                     'chapter_form': form,
                     'last_chapter': last_chapter,
+                    'next_chapter': user_series.next_chapter_number(last_chapter),
                 }
-                import json
                 response = render(request, 'tracker/partials/add_chapter_error.html', context)
-                trigger_data = {
-                    "showToast": {
-                        "message": "Erreur lors de l'enregistrement du chapitre.",
-                        "type": "error"
-                    }
-                }
-                response['HX-Trigger'] = json.dumps(trigger_data)
+                response['HX-Trigger'] = json.dumps({
+                    "showToast": {"message": "Numéro de chapitre invalide.", "type": "error"}
+                })
                 return response
+
+    return redirect('tracker:series_detail', slug=slug)
+
+
+@login_required
+@require_POST
+def quick_chapter(request, slug):
+    """Incrément +1 instantané (ou saut rapide) via HTMX depuis Bibliothèque, Dashboard ou Fiche Série."""
+    series = get_object_or_404(Series, slug=slug)
+    user_series = get_object_or_404(
+        UserSeries.objects.select_related('series'),
+        series=series,
+        user=request.user,
+    )
+
+    last_entry = user_series.reading_entries.order_by('-chapter_number').first()
+    last_chapter = last_entry.chapter_number if last_entry else Decimal('0')
+
+    raw_ch = (request.POST.get('chapter_number') or '').strip().replace(',', '.')
+    if raw_ch:
+        try:
+            new_chapter = Decimal(raw_ch)
+            if new_chapter <= 0:
+                raise InvalidOperation
+        except InvalidOperation:
+            return redirect('tracker:series_detail', slug=slug)
     else:
-        form = ReadingEntryForm()
+        new_chapter = user_series.next_chapter_number(last_chapter)
+
+    # Protection anti-double-clic (5 secondes)
+    recent_dup = user_series.reading_entries.filter(
+        chapter_number=new_chapter,
+        read_at__gte=timezone.now() - timedelta(seconds=5),
+    ).first()
+    if not recent_dup:
+        ReadingEntry.objects.create(user_series=user_series, chapter_number=new_chapter)
+
+    auto_finished = _auto_complete_if_finished(user_series, new_chapter)
+
+    last_entry = user_series.reading_entries.order_by('-chapter_number').first()
+    last_chapter = last_entry.chapter_number if last_entry else new_chapter
+    ch_label = format_chapter_value(new_chapter)
+    toast_msg = (
+        f"{series.title} · Ch. {ch_label} (Terminé !)"
+        if auto_finished
+        else f"{series.title} · Ch. {ch_label} lu !"
+    )
+
+    target = request.GET.get('target', 'card')
+    if request.headers.get('HX-Request'):
+        if target == 'detail':
+            history = user_series.reading_entries.order_by('-read_at')[:20]
+            resp = render(
+                request,
+                'tracker/partials/add_chapter_response.html',
+                {
+                    'user_series': user_series,
+                    'last_chapter': last_chapter,
+                    'next_chapter': user_series.next_chapter_number(last_chapter),
+                    'history': history,
+                    'chapter_form': ReadingEntryForm(),
+                },
+            )
+        elif target == 'hero':
+            resp = render(
+                request,
+                'tracker/partials/dashboard_hero_progress.html',
+                {
+                    'spotlight_series': user_series,
+                    'spotlight_chapter': last_chapter,
+                    'spotlight_next_chapter': user_series.next_chapter_number(last_chapter),
+                    'spotlight_next_translate_url': user_series.resolve_next_chapter_url(last_chapter),
+                },
+            )
+        else:
+            # 'card' (Library poster card)
+            user_series.last_chapter = last_chapter
+            resp = render(
+                request,
+                'tracker/partials/library_card_chapter.html',
+                {'user_series': user_series},
+            )
+        resp['HX-Trigger'] = json.dumps({'showToast': {'message': toast_msg, 'type': 'success'}})
+        return resp
+
+    messages.success(request, toast_msg)
+    return redirect('tracker:series_detail', slug=slug)
+
+
+@login_required
+@require_POST
+def quick_meta(request, slug):
+    """Mise à jour 1-clic du statut ou de la note (1..10) directement sur la Fiche Série."""
+    series = get_object_or_404(Series, slug=slug)
+    user_series = get_object_or_404(
+        UserSeries.objects.select_related('series'),
+        series=series,
+        user=request.user,
+    )
+
+    toast_msg = "Mise à jour enregistrée."
+    if 'status' in request.POST:
+        new_status = request.POST.get('status', '')
+        valid_statuses = {k for k, _ in UserSeries.STATUS_CHOICES}
+        if new_status in valid_statuses:
+            user_series.status = new_status
+            user_series.save(update_fields=['status'])
+            toast_msg = f"Statut : {user_series.get_status_display()}"
+    elif 'score' in request.POST:
+        raw_score = (request.POST.get('score') or '').strip()
+        if raw_score == '':
+            user_series.score = None
+            user_series.save(update_fields=['score'])
+            toast_msg = "Note retirée."
+        else:
+            try:
+                val = int(raw_score)
+                if 1 <= val <= 10:
+                    user_series.score = val
+                    user_series.save(update_fields=['score'])
+                    toast_msg = f"Note enregistrée : {val}/10"
+            except ValueError:
+                pass
+
+    if request.headers.get('HX-Request'):
+        resp = render(
+            request,
+            'tracker/partials/series_quick_meta.html',
+            {
+                'user_series': user_series,
+                'status_choices': UserSeries.STATUS_CHOICES,
+                'score_range': range(1, 11),
+            },
+        )
+        resp['HX-Trigger'] = json.dumps({'showToast': {'message': toast_msg, 'type': 'success'}})
+        return resp
 
     return redirect('tracker:series_detail', slug=slug)
 
@@ -393,17 +758,29 @@ def delete_reading_entry(request, slug, entry_id):
 
 @login_required
 def edit_profile(request):
-    """Modifier le profil utilisateur"""
-    if request.method == 'POST':
-        form = ProfileForm(request.POST, instance=request.user)
-        if form.is_valid():
-            form.save()
-            messages.success(request, "Votre profil a été mis à jour avec succès !")
-            return redirect('tracker:profile')
-    else:
-        form = ProfileForm(instance=request.user)
+    """Modifier le profil utilisateur et ses préférences de notification"""
+    # Récupérer ou créer les préférences de notification
+    pref, created = NotificationPreference.objects.get_or_create(user=request.user)
 
-    return render(request, 'tracker/edit_profile.html', {'form': form})
+    if request.method == 'POST':
+        profile_form = ProfileForm(request.POST, instance=request.user)
+        pref_form = NotificationPreferenceForm(request.POST, instance=pref)
+
+        if profile_form.is_valid() and pref_form.is_valid():
+            profile_form.save()
+            pref_form.save()
+            messages.success(request, "Votre profil et vos préférences ont été mis à jour avec succès !")
+            return redirect('tracker:profile')
+        else:
+            messages.error(request, "Il y a eu une erreur dans le formulaire.")
+    else:
+        profile_form = ProfileForm(instance=request.user)
+        pref_form = NotificationPreferenceForm(instance=pref)
+
+    return render(request, 'tracker/edit_profile.html', {
+        'profile_form': profile_form,
+        'pref_form': pref_form
+    })
 
 
 @login_required
@@ -547,6 +924,67 @@ class CustomPasswordResetConfirmView(PasswordResetConfirmView):
         )
         return super().form_valid(form)
 
+
+@login_required
+def notifications_dropdown(request):
+    """Rendu du contenu du dropdown de notifications"""
+    notifications = Notification.objects.filter(user=request.user).order_by('-created_at')[:5]
+    unread_count = Notification.objects.filter(user=request.user, is_read=False).count()
+    return render(request, 'tracker/partials/notifications_dropdown.html', {
+        'notifications': notifications,
+        'unread_count': unread_count,
+    })
+
+
+@login_required
+def notifications_list(request):
+    """Liste des notifications de l'utilisateur"""
+    notifications = Notification.objects.filter(user=request.user).select_related('user')
+    has_unread = notifications.filter(is_read=False).exists()
+
+    paginator = Paginator(notifications, 20)
+    page = request.GET.get('page')
+    notifications_page = paginator.get_page(page)
+
+    return render(request, 'tracker/notifications_list.html', {
+        'notifications': notifications_page,
+        'has_unread': has_unread,
+    })
+
+
+@login_required
+def mark_notification_read(request, notification_id):
+    """Marquer une notification comme lue"""
+    if request.method == 'POST':
+        notification = get_object_or_404(Notification, id=notification_id, user=request.user)
+        notification.is_read = True
+        notification.save(update_fields=['is_read'])
+
+        if request.headers.get('HX-Request'):
+            unread_count = Notification.objects.filter(user=request.user, is_read=False).count()
+            if request.GET.get('source') == 'dropdown':
+                notifications = Notification.objects.filter(user=request.user).order_by('-created_at')[:5]
+                return render(request, 'tracker/partials/notifications_dropdown.html', {
+                    'notifications': notifications,
+                    'unread_count': unread_count,
+                    'update_badge_oob': True,
+                })
+            return render(request, 'tracker/partials/notification_read.html', {
+                'notification': notification,
+                'unread_count': unread_count,
+            })
+
+    return redirect('tracker:notifications_list')
+
+
+@login_required
+def mark_all_notifications_read(request):
+    """Marquer toutes les notifications comme lues"""
+    if request.method == 'POST':
+        Notification.objects.filter(user=request.user, is_read=False).update(is_read=True)
+        messages.success(request, "Toutes les notifications ont été marquées comme lues.")
+
+    return redirect('tracker:notifications_list')
 
 # Vues pour les sites de lecture
 @login_required

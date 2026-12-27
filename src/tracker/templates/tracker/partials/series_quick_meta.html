@@ -1,0 +1,32 @@
+<div id="series-quick-meta" class="space-y-3">
+    <!-- Inline 1-Click Status Pills -->
+    <div class="flex flex-wrap items-center justify-center md:justify-start gap-1.5">
+        {% for val, label in status_choices %}
+        <button type="button"
+                hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
+                hx-vals='{"status": "{{ val }}"}'
+                hx-target="#series-quick-meta"
+                hx-swap="outerHTML"
+                class="px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer {% if user_series.status == val %}{% if val == 'en_cours' %}bg-emerald-500 text-[#041A12]{% elif val == 'termine' %}bg-white text-[#09090B]{% elif val == 'pause' %}bg-amber-500 text-[#1A1204]{% else %}bg-primary text-white{% endif %}{% else %}bg-white/10 text-white/70 hover:bg-white/20 hover:text-white{% endif %}">
+            {% if user_series.status == val %}● {% endif %}{{ label }}
+        </button>
+        {% endfor %}
+        {% include 'tracker/partials/favorite_button_detail.html' %}
+    </div>
+
+    <!-- Inline 1-Click Score Pills (1..10) -->
+    <div class="flex flex-wrap items-center justify-center md:justify-start gap-1">
+        <span class="text-[11px] uppercase tracking-wider text-white/50 mr-1.5 font-semibold">Note</span>
+        {% for n in score_range %}
+        <button type="button"
+                hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
+                hx-vals='{"score": "{% if user_series.score == n %}{% else %}{{ n }}{% endif %}"}'
+                hx-target="#series-quick-meta"
+                hx-swap="outerHTML"
+                title="{% if user_series.score == n %}Retirer la note{% else %}Noter {{ n }}/10{% endif %}"
+                class="w-7 h-7 rounded-full font-mono-num text-xs font-bold transition-all cursor-pointer {% if user_series.score == n %}bg-amber-400 text-[#1A1204] scale-105{% elif user_series.score and n < user_series.score %}bg-amber-400/25 text-amber-200 hover:bg-amber-400/40{% else %}bg-white/8 text-white/60 hover:bg-white/20 hover:text-white{% endif %}">
+            {{ n }}
+        </button>
+        {% endfor %}
+    </div>
+</div>

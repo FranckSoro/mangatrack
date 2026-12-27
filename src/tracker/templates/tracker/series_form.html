@@ -1,257 +1,239 @@
 {% extends 'base.html' %}
 
 {% block title %}
-{% if action == 'add' %}Ajouter une série{% elif action == 'edit_series' %}Modifier {{ user_series.series.title }}{% else %}Modifier {{ user_series.series.title }}{% endif %}
-- MangaTrack{% endblock %}
-{% block page_title %}
-{% if action == 'add' %}Ajouter une série{% elif action == 'edit_series' %}Modifier {{ user_series.series.title }}{% else %}Modifier {{ user_series.series.title }}{% endif %}
+{% if action == 'add' %}Ajouter une série{% else %}Modifier {{ user_series.series.title }}{% endif %} — MangaTrack
 {% endblock %}
 
 {% block content %}
-<div class="w-full max-w-2xl mx-auto p-4">
-    <div class="card bg-base-100 shadow-xl fade-in">
-        <div class="card-body">
-            <div class="flex items-center gap-4 mb-6">
-                <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-primary to-secondary flex items-center justify-center text-white text-2xl shadow-lg">
+<div class="max-w-5xl mx-auto space-y-6 fade-in">
+    <!-- Top Header -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <div class="flex items-center gap-2.5">
+                <span class="mt-section-bar"></span>
+                <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">
                     {% if action == 'add' %}
-                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-                        </svg>
+                        Ajouter une série
+                    {% elif action == 'edit_series' %}
+                        Modifier « {{ user_series.series.title }} »
                     {% else %}
-                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
-                        </svg>
+                        Suivi · {{ user_series.series.title }}
                     {% endif %}
-                </div>
-                <div>
-                    <h2 class="text-2xl font-bold">
-                        {% if action == 'add' %}
-                            Ajouter une nouvelle série
-                        {% elif action == 'edit_series' %}
-                            Modifier "{{ user_series.series.title }}"
-                        {% else %}
-                            Modifier "{{ user_series.series.title }}"
-                        {% endif %}
-                    </h2>
-                    <p class="text-base-content/70">
-                        {% if action == 'add' %}
-                            Remplissez les informations pour ajouter une série à votre bibliothèque
-                        {% elif action == 'edit_series' %}
-                            Modifiez les informations de cette série
-                        {% else %}
-                            Modifiez les informations de cette série
-                        {% endif %}
-                    </p>
-                </div>
+                </h1>
+            </div>
+            <p class="text-sm text-base-content/60 mt-1">
+                {% if action == 'add' %}
+                    Recherchez sur AniList / Catalogue MangaTrack pour importer couverture HD, auteur, synopsis et genres en 1 clic.
+                {% elif action == 'edit_series' %}
+                    Modifiez les métadonnées partagées de cette œuvre.
+                {% else %}
+                    Statut, note, modèle d'URL Traducteur et notes personnelles.
+                {% endif %}
+            </p>
+        </div>
+        <a href="{% if action == 'add' %}{% url 'tracker:library' %}{% else %}{% url 'tracker:series_detail' user_series.series.slug %}{% endif %}"
+           class="btn btn-sm btn-ghost rounded-full">
+            ← Retour
+        </a>
+    </div>
+
+    {% if action == 'add' %}
+    <!-- Dual-Mode Add Studio: Tab 1 Instant Search (AniList + Local) | Tab 2 Manual Form -->
+    <div class="mt-surface rounded-2xl p-5 sm:p-6 space-y-6">
+        <div class="flex flex-wrap gap-2 pb-4 border-b border-base-content/10">
+            <button type="button" id="add-tab-search" onclick="switchAddTab('search')" class="btn btn-sm btn-primary rounded-full px-4 gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                </svg>
+                Recherche 1-clic (AniList & Catalogue)
+            </button>
+            <button type="button" id="add-tab-manual" onclick="switchAddTab('manual')" class="btn btn-sm btn-ghost rounded-full px-4 gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
+                </svg>
+                Création manuelle
+            </button>
+        </div>
+
+        <!-- TAB 1: Instant AniList + Local Catalog Search -->
+        <div id="panel-add-search" class="space-y-5">
+            <div class="relative">
+                <svg class="w-5 h-5 text-base-content/45 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                </svg>
+                <input
+                    type="search"
+                    id="catalog-search-input"
+                    name="q"
+                    value="{{ prefill_query }}"
+                    autofocus
+                    placeholder="Tapez un titre (ex : Solo Leveling, One Piece, Omniscient Reader…)"
+                    class="input input-bordered w-full h-12 pl-12 pr-24 rounded-xl bg-base-200/80 border-base-content/10 focus:border-primary text-sm"
+                    hx-get="{% url 'tracker:search_catalog' %}"
+                    hx-trigger="keyup changed delay:350ms, search{% if prefill_query %}, load{% endif %}"
+                    hx-target="#catalog-results"
+                    hx-indicator="#catalog-spinner"
+                />
+                <span id="catalog-spinner" class="htmx-indicator absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs text-base-content/60">
+                    <span class="loading loading-spinner loading-xs text-primary"></span>
+                    Recherche…
+                </span>
             </div>
 
-            <form method="post" enctype="multipart/form-data" class="space-y-6">
-                {% csrf_token %}
-
-                {% if action == 'add' or action == 'edit_series' %}
-                <!-- Formulaire d'ajout/édition de série -->
-                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <!-- Title -->
-                    <div class="form-control md:col-span-2">
-                        <label class="label">
-                            <span class="label-text font-semibold">Titre *</span>
-                        </label>
-                        <div class="relative">
-                            {{ form.title }}
-                            <svg class="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-base-content/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-                            </svg>
-                        </div>
-                        {% if form.title.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.title.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
-
-                    <!-- Series Type -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Type *</span>
-                        </label>
-                        {{ form.series_type }}
-                        {% if form.series_type.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.series_type.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
-
-                    <!-- Author -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Auteur *</span>
-                        </label>
-                        <div class="relative">
-                            {{ form.author }}
-                            <svg class="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-base-content/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
-                            </svg>
-                        </div>
-                        {% if form.author.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.author.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
-
-                    <!-- Total Chapters -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Nombre total de chapitres</span>
-                        </label>
-                        <div class="relative">
-                            {{ form.total_chapters }}
-                            <svg class="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-base-content/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"></path>
-                            </svg>
-                        </div>
-                        {% if form.total_chapters.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.total_chapters.errors.0 }}</span></label>
-                        {% endif %}
-                        <label class="label">
-                            <span class="label-text-alt bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent font-medium">Laissez vide si inconnu</span>
-                        </label>
-                    </div>
-
-                    <!-- Cover -->
-                    <div class="form-control">
-                        <label class="label" for="id_cover">
-                            <span class="label-text font-semibold">Couverture</span>
-                        </label>
-                        <div class="relative">
-                            <input type="file" id="id_cover" name="cover" accept="image/*" class="file-input file-input-bordered w-full" />
-                        </div>
-                        {% if action == 'edit_series' and user_series.series.cover %}
-                        <label class="label">
-                            <span class="label-text-alt">Couverture actuelle : <img src="{{ user_series.series.cover_url }}" alt="{{ user_series.series.title }}" class="inline-block w-8 h-12 object-cover rounded ml-1" /></span>
-                        </label>
-                        {% else %}
-                        <label class="label">
-                            <span class="label-text-alt">Formats acceptés: JPG, PNG, WEBP (max 5MB)</span>
-                        </label>
-                        {% endif %}
-                        {% if form.cover.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.cover.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
-
-                    <!-- Genres -->
-                    <div class="form-control md:col-span-2">
-                        <label class="label">
-                            <span class="label-text font-semibold">Genres</span>
-                        </label>
-                        <div class="border border-base-300 rounded-xl p-4 max-h-64 overflow-y-auto bg-base-200/50">
-                            <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                {% for checkbox in form.genres %}
-                                <label class="label cursor-pointer justify-start gap-3 py-2 px-3 rounded-lg hover:bg-base-300 transition-colors">
-                                    {{ checkbox }}
-                                </label>
-                                {% endfor %}
-                            </div>
-                        </div>
-                        {% if form.genres.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.genres.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
+            <div id="catalog-results">
+                <div class="py-10 text-center space-y-2 text-base-content/55 text-sm">
+                    <p>Saisissez au moins 2 lettres pour chercher instantanément parmi des dizaines de milliers de mangas, manhwas, manhuas et novels.</p>
+                    <p class="text-xs text-base-content/40">Œuvre introuvable ou très récente ? Passez sur l'onglet <button type="button" onclick="switchAddTab('manual')" class="text-primary underline cursor-pointer">Création manuelle</button>.</p>
                 </div>
-
-                <div class="form-control">
-                    <button type="submit" class="btn btn-primary btn-lg gap-2">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-                        </svg>
-                        {% if action == 'add' %}Ajouter à ma bibliothèque{% else %}Enregistrer les modifications{% endif %}
-                    </button>
-                </div>
-
-                {% else %}
-                <!-- Formulaire d'édition UserSeries -->
-                <div class="space-y-6">
-                    <!-- Status -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Statut</span>
-                        </label>
-                        {{ form.status }}
-                        {% if form.status.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.status.errors.0 }}</span></label>
-                        {% endif %}
-                    </div>
-
-                    <!-- Favorite -->
-                    <div class="form-control">
-                        <label class="label cursor-pointer justify-start gap-3">
-                            <span class="label-text font-semibold">Favori</span>
-                            {{ form.is_favorite }}
-                            <span class="label-text-alt">Marquer cette série comme favori</span>
-                        </label>
-                    </div>
-
-                    <!-- Score -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Note personnelle</span>
-                        </label>
-                        <div class="flex flex-wrap gap-2">
-                            {{ form.score }}
-                            <div class="flex flex-wrap gap-1">
-                                <button type="button" onclick="document.getElementById('id_score').value=1" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">1</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=2" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">2</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=3" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">3</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=4" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">4</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=5" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">5</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=6" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">6</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=7" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">7</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=8" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">8</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=9" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">9</button>
-                                <button type="button" onclick="document.getElementById('id_score').value=10" class="w-9 h-9 sm:w-8 sm:h-8 rounded-full hover:bg-primary/20 transition-colors text-sm font-medium flex-shrink-0">10</button>
-                            </div>
-                        </div>
-                        {% if form.score.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.score.errors.0 }}</span></label>
-                        {% endif %}
-                        <label class="label">
-                            <span class="label-text-alt">De 1 à 10 (optionnel)</span>
-                        </label>
-                    </div>
-
-                    <!-- Notes -->
-                    <div class="form-control">
-                        <label class="label">
-                            <span class="label-text font-semibold">Notes personnelles</span>
-                        </label>
-                        {{ form.notes }}
-                        {% if form.notes.errors %}
-                        <label class="label"><span class="label-text-alt text-error">{{ form.notes.errors.0 }}</span></label>
-                        {% endif %}
-                        <label class="label">
-                            <span class="label-text-alt">Vos impressions, pensées ou mémos sur cette série</span>
-                        </label>
-                    </div>
-
-                    <div class="form-control">
-                        <button type="submit" class="btn btn-primary btn-lg gap-2">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-                            </svg>
-                            Enregistrer les modifications
-                        </button>
-                    </div>
-                </div>
-                {% endif %}
-            </form>
-
-            <div class="divider"></div>
-
-            <div class="flex justify-center">
-                <a href="{% url 'tracker:library' %}" class="btn btn-ghost gap-2">
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
-                    </svg>
-                    Retour à la bibliothèque
-                </a>
             </div>
         </div>
+
+        <!-- TAB 2: Manual Creation Form -->
+        <div id="panel-add-manual" class="hidden">
+            <form method="post" enctype="multipart/form-data" class="space-y-5">
+                {% csrf_token %}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="form-control md:col-span-2">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Titre *</span></label>
+                        {{ form.title }}
+                        {% if form.title.errors %}<span class="text-xs text-error mt-1">{{ form.title.errors.0 }}</span>{% endif %}
+                    </div>
+
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Format *</span></label>
+                        {{ form.series_type }}
+                    </div>
+
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Auteur</span></label>
+                        {{ form.author }}
+                    </div>
+
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Total de chapitres (optionnel)</span></label>
+                        {{ form.total_chapters }}
+                    </div>
+
+                    <div class="form-control">
+                        <label class="label py-1" for="id_cover"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Couverture (optionnel)</span></label>
+                        <input type="file" id="id_cover" name="cover" accept="image/*" class="file-input file-input-bordered w-full" />
+                    </div>
+
+                    <div class="form-control md:col-span-2">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Genres</span></label>
+                        <div class="rounded-xl p-3 max-h-52 overflow-y-auto bg-base-200/70 border border-base-content/10 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {% for checkbox in form.genres %}
+                            <label class="label cursor-pointer justify-start gap-2 py-1 px-2 rounded-lg hover:bg-base-300/60 text-xs">
+                                {{ checkbox }}
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex justify-end">
+                    <button type="submit" class="btn btn-primary rounded-full px-6 font-semibold">
+                        + Créer et ajouter à ma bibliothèque
+                    </button>
+                </div>
+            </form>
+        </div>
     </div>
+
+    <script>
+        function switchAddTab(tab) {
+            const pSearch = document.getElementById('panel-add-search');
+            const pManual = document.getElementById('panel-add-manual');
+            const bSearch = document.getElementById('add-tab-search');
+            const bManual = document.getElementById('add-tab-manual');
+            if (tab === 'search') {
+                pSearch.classList.remove('hidden');
+                pManual.classList.add('hidden');
+                bSearch.className = 'btn btn-sm btn-primary rounded-full px-4 gap-2';
+                bManual.className = 'btn btn-sm btn-ghost rounded-full px-4 gap-2';
+                document.getElementById('catalog-search-input')?.focus();
+            } else {
+                pSearch.classList.add('hidden');
+                pManual.classList.remove('hidden');
+                bSearch.className = 'btn btn-sm btn-ghost rounded-full px-4 gap-2';
+                bManual.className = 'btn btn-sm btn-primary rounded-full px-4 gap-2';
+            }
+        }
+    </script>
+
+    {% else %}
+    <!-- Edit Series or Edit UserSeries -->
+    <div class="max-w-2xl mx-auto mt-surface rounded-2xl p-6 sm:p-7">
+        <form method="post" enctype="multipart/form-data" class="space-y-5">
+            {% csrf_token %}
+
+            {% if action == 'edit_series' %}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="form-control md:col-span-2">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Titre *</span></label>
+                    {{ form.title }}
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Format *</span></label>
+                    {{ form.series_type }}
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Auteur</span></label>
+                    {{ form.author }}
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Total de chapitres</span></label>
+                    {{ form.total_chapters }}
+                </div>
+                <div class="form-control">
+                    <label class="label py-1" for="id_cover"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Remplacer la couverture</span></label>
+                    <input type="file" id="id_cover" name="cover" accept="image/*" class="file-input file-input-bordered w-full" />
+                </div>
+                <div class="form-control md:col-span-2">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Genres</span></label>
+                    <div class="rounded-xl p-3 max-h-52 overflow-y-auto bg-base-200/70 border border-base-content/10 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {% for checkbox in form.genres %}
+                        <label class="label cursor-pointer justify-start gap-2 py-1 px-2 rounded-lg hover:bg-base-300/60 text-xs">{{ checkbox }}</label>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+            {% else %}
+            <div class="space-y-4">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Statut</span></label>
+                    {{ form.status }}
+                </div>
+                <div class="form-control">
+                    <label class="label cursor-pointer justify-start gap-3">
+                        {{ form.is_favorite }}
+                        <span class="label-text text-sm font-medium">Marquer comme favori</span>
+                    </label>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Note personnelle (1 à 10)</span></label>
+                    {{ form.score }}
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Modèle d'URL de lecture (Pont Traducteur)</span></label>
+                    {{ form.source_url_template }}
+                    <span class="text-xs text-base-content/50 mt-1">
+                        Rempli automatiquement dès que vous traduisez un chapitre lié à cette série. Utilisez <code>{chapter}</code> à la place du numéro.
+                    </span>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Notes personnelles</span></label>
+                    {{ form.notes }}
+                </div>
+            </div>
+            {% endif %}
+
+            <div class="flex justify-end gap-2 pt-2">
+                <a href="{% url 'tracker:series_detail' user_series.series.slug %}" class="btn btn-ghost rounded-full">Annuler</a>
+                <button type="submit" class="btn btn-primary rounded-full px-6 font-semibold">Enregistrer</button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}

@@ -1,0 +1,34 @@
+{% load tracker_extras %}
+<div id="card-ch-{{ user_series.series.slug }}" class="contents">
+    <!-- Bottom Overlay: Chapter Pill + Quick +1 HTMX Button + Score -->
+    <div class="absolute bottom-2 inset-x-2 flex items-center justify-between gap-1 z-10">
+        <div class="flex items-center gap-1">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-black/80 text-white border border-white/10 backdrop-blur-md">
+                Ch. {{ user_series.last_chapter|default:0|format_chapter }}{% if user_series.series.total_chapters %}<span class="opacity-65">/{{ user_series.series.total_chapters }}</span>{% endif %}
+            </span>
+            <button type="button"
+                    hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=card"
+                    hx-target="#card-ch-{{ user_series.series.slug }}"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this"
+                    onclick="event.stopPropagation();"
+                    class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-primary hover:bg-primary/90 text-white shadow transition-transform active:scale-90 cursor-pointer"
+                    title="Marquer le chapitre suivant lu (+1)">
+                +1
+            </button>
+        </div>
+        {% if user_series.score %}
+        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-black/75 text-amber-300 backdrop-blur-md pointer-events-none">
+            ★ {{ user_series.score }}
+        </span>
+        {% endif %}
+    </div>
+
+    <!-- Slim bottom progress bar -->
+    {% if user_series.series.total_chapters > 0 %}
+    {% widthratio user_series.last_chapter|default:0 user_series.series.total_chapters 100 as pct %}
+    <div class="absolute bottom-0 inset-x-0 h-1 bg-white/15 pointer-events-none">
+        <div class="h-full bg-primary transition-all duration-300" style="width: {{ pct }}%;"></div>
+    </div>
+    {% endif %}
+</div>

@@ -1,0 +1,79 @@
+{% if results %}
+<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 fade-in">
+    {% for item in results %}
+    <article class="mt-poster-card overflow-hidden flex flex-col">
+        <div class="relative aspect-[2/3] bg-base-300 overflow-hidden">
+            {% if item.cover_url %}
+            <img src="{{ item.cover_url }}" alt="{{ item.title }}" loading="lazy" class="w-full h-full object-cover" />
+            {% else %}
+            <div class="w-full h-full flex items-center justify-center text-4xl opacity-35">📚</div>
+            {% endif %}
+            <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent"></div>
+
+            <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-black/75 text-white border border-white/10">
+                {{ item.series_type_label }}
+            </span>
+
+            {% if item.source == 'local' %}
+            <span class="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/85 text-black">
+                Catalogue
+            </span>
+            {% endif %}
+
+            {% if item.total_chapters %}
+            <span class="absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-black/75 text-white/90">
+                {{ item.total_chapters }} ch.
+            </span>
+            {% endif %}
+        </div>
+
+        <div class="p-3 flex-1 flex flex-col justify-between gap-2.5">
+            <div class="space-y-1">
+                <h3 class="font-display font-bold text-xs sm:text-sm line-clamp-2 leading-snug" title="{{ item.title }}">
+                    {{ item.title }}
+                </h3>
+                <p class="text-[11px] text-base-content/55 truncate">{{ item.author }}</p>
+                {% if item.genres %}
+                <div class="flex flex-wrap gap-1 pt-0.5">
+                    {% for g in item.genres|slice:":2" %}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] bg-base-200 text-base-content/70">{{ g }}</span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </div>
+
+            <div>
+                {% if item.in_library %}
+                <a href="{% if item.series_slug %}{% url 'tracker:series_detail' item.series_slug %}{% else %}{% url 'tracker:library' %}{% endif %}"
+                   class="btn btn-xs btn-ghost w-full rounded-full text-emerald-400 border border-emerald-500/30">
+                    ✓ Dans ma bibliothèque
+                </a>
+                {% else %}
+                <form hx-post="{% url 'tracker:import_catalog_series' %}"
+                      hx-swap="outerHTML"
+                      hx-disabled-elt="find button">
+                    {% csrf_token %}
+                    {% if item.series_id %}<input type="hidden" name="series_id" value="{{ item.series_id }}">{% endif %}
+                    {% if item.anilist_id %}<input type="hidden" name="anilist_id" value="{{ item.anilist_id }}">{% endif %}
+                    <button type="submit" class="btn btn-xs btn-primary w-full rounded-full font-semibold">
+                        + Ajouter
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+    </article>
+    {% endfor %}
+</div>
+{% elif query and query|length >= 2 %}
+<div class="py-10 text-center space-y-3">
+    <p class="text-sm text-base-content/65">Aucun résultat trouvé pour « <span class="font-semibold text-base-content">{{ query }}</span> ».</p>
+    <button type="button" onclick="switchAddTab('manual')" class="btn btn-sm btn-primary rounded-full px-5">
+        Créer manuellement cette série
+    </button>
+</div>
+{% else %}
+<div class="py-10 text-center text-sm text-base-content/50">
+    Tapez au moins 2 lettres pour lancer la recherche.
+</div>
+{% endif %}

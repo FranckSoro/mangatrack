@@ -1,0 +1,536 @@
+"""
+Server-side Comic/Manga Bubble-Shaped Typesetter (Pillow + FreeType).
+Replaces crude rectangular HTML <div> overlays with real scanlation-style rendering:
+- Computes the real interior horizontal profile of each speech bubble (narrower at top/bottom, wider in the middle)
+- Wraps translated text dynamically to match the oval/diamond bubble contour
+- Renders directly onto the cleaned image at 100% native pixel resolution using bundled comic TTF fonts
+- Preserves exact text color, colored glow/halo (e.g. blood-red glow on horror text), bold/italic, and alignment!
+"""
+from __future__ import annotations
+
+import logging
+import math
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .style_and_inpaint import TextBubble
+
+logger = logging.getLogger(__name__)
+
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+
+
+def _hex_to_rgb(hex_color: str, default: Tuple[int, int, int] = (17, 17, 17)) -> Tuple[int, int, int]:
+    try:
+        h = (hex_color or "").lstrip("#")
+        if len(h) == 6:
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except ValueError:
+        pass
+    return default
+
+
+def _is_saturated_color(rgb: Tuple[int, int, int]) -> bool:
+    c_min, c_max = min(rgb), max(rgb)
+    return ((c_max - c_min) / (c_max + 1e-5)) > 0.35 and c_max > 60
+
+
+def _pick_font_path(bubble: TextBubble) -> Path:
+    """Choose the bundled comic TTF font best matching the original lettering style."""
+    if bubble.is_shouting and (FONTS_DIR / "Bangers-Regular.ttf").exists():
+        return FONTS_DIR / "Bangers-Regular.ttf"
+    if bubble.is_italic and (FONTS_DIR / "ComicNeue-BoldItalic.ttf").exists():
+        return FONTS_DIR / "ComicNeue-BoldItalic.ttf"
+    # Reserve thin Regular strictly for small side footnotes; standard speech bubbles look crispest in Comic Bold!
+    if bubble.font_weight <= 450 and bubble.avg_line_h < 20.0 and (FONTS_DIR / "ComicNeue-Regular.ttf").exists():
+        return FONTS_DIR / "ComicNeue-Regular.ttf"
+    if (FONTS_DIR / "ComicNeue-Bold.ttf").exists():
+        return FONTS_DIR / "ComicNeue-Bold.ttf"
+    return FONTS_DIR / "ComicNeue-Regular.ttf"
+
+
+def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
+    try:
+        return ImageFont.truetype(str(path), size=max(10, int(size)))
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _measure_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> Tuple[int, int]:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return max(1, bbox[2] - bbox[0]), max(1, bbox[3] - bbox[1])
+
+
+def _compute_bubble_interior(
+    cleaned_rgb: np.ndarray,
+    bubble: TextBubble,
+    num_slices: int = 11,
+) -> Optional[Tuple[int, int, List[Tuple[int, int]]]]:
+    """
+    For clean uniform speech bubbles, measure BOTH the vertical interior height [avail_y1, avail_y2]
+    AND the horizontal interior spans [x_left, x_right] slice-by-slice inside the real bubble contour!
+    This lets slightly longer French translations wrap cleanly onto 4-5 balanced oval lines at
+    comfortable comic font size instead of shrinking into tiny cramped text inside a big empty bubble!
+    """
+    if bubble.is_complex_bg or bubble.bubble_kind != "bubble" or bubble.align != "center":
+        return None
+
+    img_h, img_w = cleaned_rgb.shape[:2]
+    bg_rgb = np.array(_hex_to_rgb(bubble.bg_color, (255, 255, 255)), dtype=np.float32)
+
+    # Search bounds: use parent RT-DETR bubble region if available, otherwise generous window around text
+    if bubble.parent_bubble_box:
+        px1, py1, px2, py2 = bubble.parent_bubble_box
+    else:
+        px1 = max(0, bubble.x - max(40, bubble.w // 2))
+        py1 = max(0, bubble.y - max(40, bubble.h))
+        px2 = min(img_w, bubble.x + bubble.w + max(40, bubble.w // 2))
+        py2 = min(img_h, bubble.y + bubble.h + max(40, bubble.h))
+
+    px1, py1 = max(0, px1), max(0, py1)
+    px2, py2 = min(img_w, px2), min(img_h, py2)
+    if px2 <= px1 + 20 or py2 <= py1 + 20:
+        return None
+
+    cx = max(px1, min(px2 - 1, bubble.x + bubble.w // 2))
+    cy = max(py1, min(py2 - 1, bubble.y + bubble.h // 2))
+
+    # 1. Measure real vertical interior of the speech bubble by walking up & down from (cx, cy)
+    col = cleaned_rgb[py1:py2, cx].astype(np.float32)
+    col_is_bg = np.linalg.norm(col - bg_rgb, axis=1) < 38.0
+    rel_cy = max(0, min(col.shape[0] - 1, cy - py1))
+
+    ty = rel_cy
+    while ty > 0 and col_is_bg[ty - 1]:
+        ty -= 1
+    by = rel_cy
+    while by < col.shape[0] - 1 and col_is_bg[by + 1]:
+        by += 1
+
+    bubble_top = py1 + ty
+    bubble_bot = py1 + by
+    interior_h = max(bubble.h, bubble_bot - bubble_top)
+    v_margin = max(14, min(36, int(interior_h * 0.13)))
+
+    # Allow vertical expansion into genuine empty bubble space (up to +75% of original text height each side)
+    avail_y1 = min(bubble.y, max(bubble_top + v_margin, bubble.y - int(bubble.h * 0.75)))
+    avail_y2 = max(bubble.y + bubble.h, min(bubble_bot - v_margin, bubble.y + bubble.h + int(bubble.h * 0.75)))
+    if avail_y2 - avail_y1 < bubble.h:
+        avail_y1, avail_y2 = bubble.y, bubble.y + bubble.h
+
+    # 2. Measure horizontal interior span [left_x, right_x] at vertical slices across [avail_y1, avail_y2]
+    spans: List[Tuple[int, int]] = []
+    for i in range(num_slices):
+        frac = (i + 0.5) / num_slices
+        yy = int(avail_y1 + frac * (avail_y2 - avail_y1))
+        yy = max(0, min(img_h - 1, yy))
+
+        row = cleaned_rgb[yy, px1:px2].astype(np.float32)
+        if row.shape[0] < 10:
+            spans.append((bubble.x + 6, bubble.x + bubble.w - 6))
+            continue
+
+        is_bg = np.linalg.norm(row - bg_rgb, axis=1) < 38.0
+        rel_cx = max(0, min(row.shape[0] - 1, cx - px1))
+
+        # Walk left & right from bubble center until hitting the dark speech-bubble outline (or chibi/art!)
+        lx = rel_cx
+        while lx > 0 and is_bg[lx - 1]:
+            lx -= 1
+        rx = rel_cx
+        while rx < row.shape[0] - 1 and is_bg[rx + 1]:
+            rx += 1
+
+        raw_span_w = max(1, rx - lx)
+        safe_margin = max(14, min(32, int(raw_span_w * 0.09)))
+        left_x = px1 + lx + safe_margin
+        right_x = px1 + rx - safe_margin
+
+        # Cap horizontal growth gently so open/borderless bubbles don't sprawl edge-to-edge
+        max_allow_w = max(bubble.w + 24, int(bubble.w * 1.18))
+        if right_x - left_x > max_allow_w:
+            mid_x = (left_x + right_x) // 2
+            left_x = mid_x - max_allow_w // 2
+            right_x = mid_x + max_allow_w // 2
+
+        if right_x - left_x < 28:
+            left_x, right_x = bubble.x + 4, bubble.x + bubble.w - 4
+        spans.append((left_x, right_x))
+
+    return avail_y1, avail_y2, spans
+
+
+# Short function words (FR/EN) that should NOT be left dangling alone at the end of a line
+_NO_DANGLING_END_WORDS = {
+    "le", "la", "les", "un", "une", "des", "du", "de", "d'", "au", "aux", "à",
+    "et", "ou", "ni", "mais", "car", "donc", "or", "ne", "pas", "se", "ce", "cet",
+    "ma", "ta", "sa", "mon", "ton", "son", "mes", "tes", "ses", "nos", "vos", "leur",
+    "pour", "par", "sur", "sous", "dans", "avec", "sans", "chez", "vers", "en",
+    "que", "qui", "quoi", "si", "il", "elle", "on", "je", "tu", "nous", "vous",
+    "the", "a", "an", "of", "to", "in", "for", "on", "at", "by", "with", "from", "and", "or",
+}
+
+
+def _wrap_text_balanced(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    oval_shape: bool = False,
+) -> List[str]:
+    """
+    Professional manga/webtoon typesetting line breaker (Dynamic Programming):
+    - Eliminates ugly 1-word orphans (never "NE VOUS INQUIÉTEZ PAS POUR" / "ÇA."!)
+    - Avoids leaving French/English prepositions & articles dangling at the end of a line
+    - Balances line widths evenly, with gentle diamond/oval shaping for 3+ lines in round bubbles!
+    """
+    words = text.split()
+    if not words:
+        return []
+
+    # Quick single-line check (keep short 1-2 word exclamations on 1 line)
+    full_w, _ = _measure_text(draw, text, font)
+    if full_w <= max_width and (len(words) <= 2 or not oval_shape or full_w <= max_width * 0.72):
+        return [text]
+
+    n = len(words)
+    # Precompute width of every contiguous word span [i..j]
+    span_w: dict[Tuple[int, int], int] = {}
+    for i in range(n):
+        for j in range(i, n):
+            chunk = " ".join(words[i : j + 1])
+            w, _ = _measure_text(draw, chunk, font)
+            span_w[(i, j)] = w
+            if j > i and w > max_width:
+                break
+
+    # Determine minimum feasible number of lines via greedy pass
+    min_lines = 1
+    cur_i = 0
+    while cur_i < n:
+        end_j = cur_i
+        while end_j + 1 < n and span_w.get((cur_i, end_j + 1), max_width + 1) <= max_width:
+            end_j += 1
+        cur_i = end_j + 1
+        if cur_i < n:
+            min_lines += 1
+
+    # Also allow +1 line when it eliminates awkward imbalance inside a round bubble
+    candidate_line_counts = [min_lines]
+    if oval_shape and min_lines <= 4 and n >= min_lines + 2:
+        candidate_line_counts.append(min_lines + 1)
+
+    best_overall: Optional[Tuple[float, List[str]]] = None
+
+    for k in candidate_line_counts:
+        # Target width per line (for oval bubbles with >=3 lines, middle lines get slightly wider target)
+        avg_target = full_w / max(1, k)
+        line_targets: List[float] = []
+        for ln_idx in range(k):
+            if oval_shape and k >= 3:
+                # Smooth oval profile: narrower at top & bottom (~0.82), wider in the middle (~1.12)
+                norm = abs((ln_idx + 0.5) / k - 0.5) * 2.0  # 0 at center, 1 at ends
+                mult = 1.12 - 0.30 * (norm * norm)
+                line_targets.append(min(float(max_width), avg_target * mult))
+            else:
+                line_targets.append(min(float(max_width), avg_target))
+
+        # DP: dp[line_idx][start_word] = (cost, next_word_idx)
+        INF = 1e18
+        dp: List[List[Tuple[float, int]]] = [[(INF, -1) for _ in range(n + 1)] for _ in range(k + 1)]
+        dp[k][n] = (0.0, n)
+
+        for ln_idx in range(k - 1, -1, -1):
+            t_w = max(20.0, line_targets[ln_idx])
+            is_last = (ln_idx == k - 1)
+            for i in range(n):
+                best_cost = INF
+                best_next = -1
+                for j in range(i, n - (k - 1 - ln_idx)):
+                    w = span_w.get((i, j), max_width + 1)
+                    if j > i and w > max_width:
+                        break
+                    if w > max_width:
+                        # Single super-long word forced onto its own line
+                        overflow_pen = ((w - max_width) / max(1.0, float(max_width))) ** 2 * 50.0
+                    else:
+                        overflow_pen = 0.0
+
+                    next_cost = dp[ln_idx + 1][j + 1][0]
+                    if next_cost >= INF * 0.5:
+                        continue
+
+                    # Width deviation from ideal target
+                    diff_ratio = (w - t_w) / max(1.0, float(max_width))
+                    cost = (diff_ratio * diff_ratio) * 10.0 + overflow_pen
+
+                    # Strong anti-orphan penalty: never leave 1 tiny word alone on the last line (e.g. "ÇA.")
+                    word_count = j - i + 1
+                    line_str = " ".join(words[i : j + 1])
+                    if is_last and k >= 2:
+                        if word_count == 1 and len(line_str) <= 5:
+                            cost += 14.0
+                        elif word_count == 1 and w < max_width * 0.32:
+                            cost += 6.5
+
+                    # Penalize dangling short prepositions/articles at the end of non-final lines (e.g. "... POUR")
+                    if not is_last:
+                        last_w = words[j].strip(".,!?;:\"'()[]").lower()
+                        if last_w in _NO_DANGLING_END_WORDS:
+                            cost += 3.2
+                        # Also avoid leaving a single tiny word alone on the very first line when multi-word exists
+                        if ln_idx == 0 and word_count == 1 and len(line_str) <= 4:
+                            cost += 5.0
+
+                    total = cost + next_cost
+                    if total < best_cost:
+                        best_cost = total
+                        best_next = j + 1
+                dp[ln_idx][i] = (best_cost, best_next)
+
+        if dp[0][0][0] < INF * 0.5:
+            # Slight preference for fewer lines unless adding 1 line significantly improves balance
+            final_score = dp[0][0][0] + (k - min_lines) * 1.4
+            lines_out: List[str] = []
+            idx_w = 0
+            for ln_idx in range(k):
+                nxt = dp[ln_idx][idx_w][1]
+                lines_out.append(" ".join(words[idx_w:nxt]))
+                idx_w = nxt
+            if best_overall is None or final_score < best_overall[0]:
+                best_overall = (final_score, lines_out)
+
+    if best_overall is not None:
+        return best_overall[1]
+
+    # Fallback greedy wrap (only if text has > 40 words or unusual edge case)
+    lines_fb: List[str] = []
+    cur: List[str] = []
+    for word in words:
+        trial = " ".join(cur + [word])
+        tw, _ = _measure_text(draw, trial, font)
+        if cur and tw > max_width:
+            lines_fb.append(" ".join(cur))
+            cur = [word]
+        else:
+            cur.append(word)
+    if cur:
+        lines_fb.append(" ".join(cur))
+    return lines_fb
+
+
+def _fit_bubble_layout(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font_path: Path,
+    box_w: int,
+    box_h: int,
+    orig_line_h: float,
+    oval_shape: bool,
+    avail_y1: int,
+    avail_y2: int,
+    spans: Optional[List[Tuple[int, int]]],
+) -> Tuple[ImageFont.FreeTypeFont, List[str], int, int]:
+    """
+    Binary-search the optimal comic font size anchored to original visual cap-height and
+    the REAL speech bubble interior height/width (prevents tiny cramped text in big bubbles!).
+    Returns (font, lines, line_step, start_y).
+    """
+    avail_h = max(box_h, avail_y2 - avail_y1)
+    eff_h = max(16, avail_h - 4)
+    line_spacing_mult = 1.18
+
+    # Effective target width: use median width of the middle slices (where the bubble is widest)
+    if spans:
+        mid_lo = len(spans) // 4
+        mid_hi = max(mid_lo + 1, len(spans) - mid_lo)
+        mid_widths = [r - l for (l, r) in spans[mid_lo:mid_hi]]
+        med_w = max(36, int(np.median(mid_widths)))
+        # For spacious round/square bubbles, gently constrain wrap width (~82% of inner width)
+        # so short phrases form balanced 2-3 line blocks instead of one wide flat ribbon!
+        aspect = med_w / max(1.0, float(avail_h))
+        eff_w = max(36, int(med_w * 0.84)) if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 55) else med_w
+    else:
+        med_w = max(36, box_w - 8)
+        eff_w = med_w
+
+    # FreeType cap-height of ComicNeue is ~0.72 * font.size, so 1.22x orig_line_h matches original visual size.
+    # For spacious round speech bubbles, ensure text never looks microscopic relative to bubble size!
+    bubble_comfort_cap = int(min(avail_h, med_w) * 0.135) if (oval_shape and min(avail_h, med_w) >= 130) else 0
+    max_font = int(min(68, max(18, orig_line_h * 1.22, bubble_comfort_cap)))
+    min_font = 12
+
+    best_font = _load_font(font_path, min_font)
+    best_lines = _wrap_text_balanced(draw, text, best_font, eff_w, oval_shape=oval_shape)
+    best_lh = max(14, int(min_font * line_spacing_mult))
+    best_start_y = avail_y1 + max(0, (avail_h - best_lh * len(best_lines)) // 2)
+
+    lo, hi = min_font, max_font
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        font = _load_font(font_path, mid)
+        lines = _wrap_text_balanced(draw, text, font, eff_w, oval_shape=oval_shape)
+        _, sample_h = _measure_text(draw, "ÉgQ", font)
+        line_step = max(int(mid * line_spacing_mult), int(sample_h * 1.12))
+        total_h = line_step * len(lines)
+        start_y = avail_y1 + max(0, (avail_h - total_h) // 2)
+
+        # Verify each line fits cleanly inside the bubble's real width at THAT line's exact Y position!
+        fits_oval = True
+        if spans and len(lines) > 0:
+            span_h = max(1, avail_y2 - avail_y1)
+            for idx, ln in enumerate(lines):
+                line_cy = start_y + (idx + 0.5) * line_step
+                frac = max(0.0, min(0.999, (line_cy - avail_y1) / span_h))
+                s_idx = int(frac * len(spans))
+                slice_w = max(24, spans[s_idx][1] - spans[s_idx][0])
+                lw, _ = _measure_text(draw, ln, font)
+                if lw > slice_w * 0.94:
+                    fits_oval = False
+                    break
+        else:
+            max_line_w = max((_measure_text(draw, ln, font)[0] for ln in lines), default=0)
+            if max_line_w > eff_w:
+                fits_oval = False
+
+        if fits_oval and total_h <= eff_h + 2:
+            best_font = font
+            best_lines = lines
+            best_lh = line_step
+            best_start_y = start_y
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    return best_font, best_lines, best_lh, best_start_y
+
+
+def render_translated_bubbles_onto_image(
+    cleaned_rgb: np.ndarray,
+    bubbles: List[TextBubble],
+) -> np.ndarray:
+    """
+    Render all translated bubbles directly onto the cleaned manga/webtoon page at native resolution.
+    Returns a crisp RGB NumPy array with zero HTML rectangle artifacts!
+    """
+    if not bubbles:
+        return cleaned_rgb.copy()
+
+    base_img = Image.fromarray(cleaned_rgb).convert("RGBA")
+    img_w, img_h = base_img.size
+    draw_measure = ImageDraw.Draw(base_img)
+
+    for bubble in bubbles:
+        raw_tr = (bubble.translated_text or bubble.original_text or "").strip()
+        if not raw_tr:
+            continue
+
+        display_text = raw_tr.upper() if bubble.is_uppercase else raw_tr
+        font_path = _pick_font_path(bubble)
+        interior = _compute_bubble_interior(cleaned_rgb, bubble)
+        if interior is not None:
+            avail_y1, avail_y2, spans = interior
+            oval_shape = True
+        else:
+            avail_y1, avail_y2, spans = bubble.y, bubble.y + bubble.h, None
+            oval_shape = False
+
+        font, lines, line_step, start_y = _fit_bubble_layout(
+            draw_measure,
+            display_text,
+            font_path,
+            bubble.w,
+            bubble.h,
+            bubble.avg_line_h,
+            oval_shape=oval_shape,
+            avail_y1=avail_y1,
+            avail_y2=avail_y2,
+            spans=spans,
+        )
+        if not lines:
+            continue
+
+        text_rgb = _hex_to_rgb(bubble.text_color, (17, 17, 17))
+        bg_rgb = _hex_to_rgb(bubble.bg_color, (255, 255, 255))
+        stroke_rgb = _hex_to_rgb(bubble.stroke_color) if bubble.stroke_color else None
+        # Safety guard: NEVER draw a stroke of the same color as the text (prevents bloated marshmallow letters!)
+        if stroke_rgb is not None:
+            rgb_dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(text_rgb, stroke_rgb)))
+            if rgb_dist < 55.0:
+                stroke_rgb = None
+        has_colored_glow = bool(stroke_rgb and _is_saturated_color(stroke_rgb))
+
+        # If the original bubble had a vivid colored outer glow (e.g. blood-red horror glow around white text!),
+        # render a soft authentic glow layer before drawing the razor-sharp text on top!
+        glow_layer = Image.new("RGBA", (img_w, img_h), (0, 0, 0, 0)) if has_colored_glow else None
+        glow_draw = ImageDraw.Draw(glow_layer) if glow_layer is not None else None
+        text_layer = Image.new("RGBA", (img_w, img_h), (0, 0, 0, 0))
+        text_draw = ImageDraw.Draw(text_layer)
+
+        bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
+        text_lum = 0.299 * text_rgb[0] + 0.587 * text_rgb[1] + 0.114 * text_rgb[2]
+        stroke_w = 0
+        if has_colored_glow and stroke_rgb:
+            # Subtle colored rim right around the glyph + soft wide Gaussian halo underneath
+            stroke_w = max(1, min(2, int(font.size * 0.05)))
+        elif bubble.is_complex_bg and stroke_rgb:
+            # On dark bubbles with bright white text, keep contrast stroke sleek (1-2px), not chunky!
+            if bg_lum < 70 and text_lum > 180:
+                stroke_w = max(1, min(2, int(font.size * 0.05)))
+            else:
+                stroke_w = max(2, min(3, int(font.size * 0.09)))
+
+        span_h = max(1, avail_y2 - avail_y1)
+        for idx, line in enumerate(lines):
+            lw, lh = _measure_text(text_draw, line, font)
+            ly = start_y + idx * line_step
+
+            if bubble.align == "left":
+                lx = bubble.x + 2
+            elif bubble.align == "right":
+                lx = bubble.x + bubble.w - lw - 2
+            else:
+                if spans:
+                    line_cy = ly + 0.5 * line_step
+                    frac = max(0.0, min(0.999, (line_cy - avail_y1) / span_h))
+                    s_idx = int(frac * len(spans))
+                    slice_cx = (spans[s_idx][0] + spans[s_idx][1]) // 2
+                    lx = slice_cx - lw // 2
+                else:
+                    lx = bubble.x + (bubble.w - lw) // 2
+
+            lx = max(2, min(img_w - lw - 2, lx))
+            ly = max(2, min(img_h - lh - 2, ly))
+
+            if glow_draw is not None and stroke_rgb is not None:
+                glow_draw.text(
+                    (lx, ly),
+                    line,
+                    font=font,
+                    fill=(*stroke_rgb, 255),
+                    stroke_width=max(4, int(font.size * 0.14)),
+                    stroke_fill=(*stroke_rgb, 255),
+                )
+
+            text_draw.text(
+                (lx, ly),
+                line,
+                font=font,
+                fill=(*text_rgb, 255),
+                stroke_width=stroke_w,
+                stroke_fill=(*stroke_rgb, 255) if (stroke_w > 0 and stroke_rgb) else None,
+            )
+
+        if glow_layer is not None:
+            wide_glow = glow_layer.filter(ImageFilter.GaussianBlur(radius=max(3.0, font.size * 0.10)))
+            tight_glow = glow_layer.filter(ImageFilter.GaussianBlur(radius=1.5))
+            base_img = Image.alpha_composite(base_img, wide_glow)
+            base_img = Image.alpha_composite(base_img, tight_glow)
+
+        base_img = Image.alpha_composite(base_img, text_layer)
+
+    return np.array(base_img.convert("RGB"))

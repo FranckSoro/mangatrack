@@ -380,7 +380,7 @@ created_at = DateTimeField(auto_now_add=True)
 SECRET_KEY=django-insecure-*
 DEBUG=True
 ALLOWED_HOSTS=localhost,127.0.0.1,.vercel.app,mangatrackk.vercel.app
-DATABASE_URL=postgresql://postgres.pwcosoziibpefwqyfuue:6YihxbsCHcGzKEMi@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
+DATABASE_URL=postgresql://user:password@host:5432/postgres
 MEDIA_URL=/media/
 MEDIA_ROOT=mediafiles
 ```
@@ -390,7 +390,7 @@ MEDIA_ROOT=mediafiles
 SECRET_KEY=django-insecure-*
 DEBUG=True
 ALLOWED_HOSTS=localhost,127.0.0.1,.vercel.app,mangatrackk.vercel.app
-DATABASE_URL=postgresql://postgres.pwcosoziibpefwqyfuue:6YihxbsCHcGzKEMi@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
+DATABASE_URL=postgresql://user:password@host:5432/postgres
 MEDIA_URL=/media/
 MEDIA_ROOT=mediafiles
 ```

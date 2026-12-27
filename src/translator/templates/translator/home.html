@@ -1,0 +1,1197 @@
+{% extends 'base.html' %}
+
+{% block title %}Traducteur Manga & Webtoon - MangaTrack{% endblock %}
+{% block page_title %}Traducteur de Chapitres{% endblock %}
+
+{% block content %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bangers&family=Barlow+Condensed:ital,wght@0,500;0,700;0,800;1,700;1,800&family=Comic+Neue:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
+<style>
+    .manga-page-stage {
+        position: relative;
+        width: 100%;
+        user-select: none;
+        overflow: hidden;
+        background: #0f172a;
+        line-height: 0;
+    }
+    .manga-page-stage img {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+    .bubble-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+    }
+    .bubble-box {
+        position: absolute;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 4px 10px;
+        pointer-events: auto;
+        cursor: pointer;
+        border-radius: 8px;
+        transition: outline 0.15s ease, background-color 0.15s ease;
+    }
+    .bubble-text {
+        display: block;
+        width: 100%;
+        line-height: 1.18;
+        text-wrap: balance;
+        overflow-wrap: break-word;
+        word-break: normal;
+        font-family: "Comic Neue", "Barlow Condensed", "Trebuchet MS", sans-serif;
+    }
+    .bubble-text.comic-dialogue {
+        font-family: "Comic Neue", "Barlow Condensed", sans-serif;
+        letter-spacing: 0em;
+        line-height: 1.18;
+    }
+    .bubble-text.comic-shout {
+        font-family: "Bangers", "Barlow Condensed", sans-serif;
+        letter-spacing: 0.04em;
+        line-height: 1.14;
+    }
+    .bubble-box:hover {
+        outline: 1.5px dashed rgba(99, 102, 241, 0.75);
+    }
+    .bubble-box.peek-original {
+        background: rgba(15, 23, 42, 0.92) !important;
+        z-index: 20;
+    }
+    .bubble-box.peek-original .bubble-text {
+        display: block !important;
+        color: #f8fafc !important;
+        text-shadow: none !important;
+    }
+    .bubble-box.server-hotspot .bubble-text {
+        display: none !important;
+    }
+    .bubble-box.server-hotspot.peek-original .bubble-text {
+        display: block !important;
+    }
+    /* Seamless edge-to-edge vertical webtoon mode (no borders or headers cutting strips!) */
+    #reader-pages.webtoon-seamless .page-slot-card {
+        border-radius: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        margin: 0 !important;
+    }
+    #reader-pages.webtoon-seamless .page-slot-header.page-done {
+        display: none !important;
+    }
+    /* Immersive reader auto-hide chrome on scroll down / reveal on scroll up */
+    #reader-controls-bar {
+        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+        will-change: transform, opacity;
+    }
+    body.reader-chrome-hidden #reader-controls-bar {
+        transform: translateY(-160%);
+        opacity: 0;
+        pointer-events: none;
+    }
+    #reader-scroll-hairline {
+        position: fixed;
+        top: 0;
+        left: 0;
+        height: 2px;
+        width: 0%;
+        background-color: #E11D48;
+        z-index: 60;
+        pointer-events: none;
+        opacity: 0;
+        transition: width 0.1s linear, opacity 0.25s ease;
+    }
+    body.reader-chrome-hidden #reader-scroll-hairline {
+        opacity: 1;
+    }
+</style>
+
+<!-- 2px Immersive Scroll Progress Hairline (visible only when reader chrome is hidden) -->
+<div id="reader-scroll-hairline"></div>
+
+<div class="max-w-5xl mx-auto space-y-8 fade-in">
+    <!-- Studio Header & Worker Status -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+            <div class="flex items-center gap-2.5">
+                <span class="mt-section-bar"></span>
+                <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">Traducteur de Chapitres</h1>
+            </div>
+            <p class="text-base-content/60 text-sm mt-1">
+                Collez le lien d'un chapitre (EN, KO, JA, ZH…) : détection des bulles, nettoyage neural et lettrage BD en temps réel — <span class="text-base-content/85 font-medium">zéro image stockée</span>.
+            </p>
+        </div>
+        <div id="worker-status-badge" class="badge badge-ghost gap-2 py-3 px-3.5 text-xs rounded-full border border-base-content/10 whitespace-nowrap shrink-0">
+            <span class="loading loading-spinner loading-xs"></span>
+            Vérification du moteur…
+        </div>
+    </div>
+
+    <!-- Spotlight Studio Input Card -->
+    <div class="mt-surface rounded-2xl p-5 sm:p-7 space-y-5 shadow-xl relative overflow-hidden">
+
+        <!-- Pill Tabs -->
+        <div class="relative flex flex-wrap gap-2 pb-3 border-b border-base-content/8">
+            <button type="button" id="tab-btn-url" onclick="switchInputTab('url')" class="btn btn-sm btn-primary rounded-full gap-2 px-4">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
+                </svg>
+                Lien du chapitre (URL)
+            </button>
+            <button type="button" id="tab-btn-upload" onclick="switchInputTab('upload')" class="btn btn-sm btn-ghost rounded-full gap-2 px-4">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                </svg>
+                Importer des planches
+            </button>
+        </div>
+
+        <!-- Alert Box -->
+        <div id="translator-error" class="alert alert-error hidden text-sm rounded-xl">
+            <span id="translator-error-text"></span>
+        </div>
+
+        <!-- Tab 1: URL Form -->
+        <form id="url-translate-form" class="relative space-y-4">
+            <div class="form-control">
+                <label class="label py-1">
+                    <span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Lien du chapitre à scanner</span>
+                </label>
+                <div class="relative">
+                    <svg class="w-5 h-5 text-base-content/40 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
+                    </svg>
+                    <input
+                        type="url"
+                        id="input-chapter-url"
+                        value="{{ prefill_url }}"
+                        required
+                        placeholder="https://asurascans.com/... ou mangadex.org/chapter/..."
+                        class="input input-bordered w-full h-12 pl-12 rounded-xl bg-base-200/80 border-base-content/10 focus:border-primary text-sm"
+                    />
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Langue source</span></label>
+                    <select id="input-source-lang" class="select select-bordered w-full rounded-xl bg-base-200/80 border-base-content/10">
+                        {% for code, label in source_lang_choices %}
+                            <option value="{{ code }}" {% if prefill_source == code %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Traduire en</span></label>
+                    <select id="input-target-lang" class="select select-bordered w-full rounded-xl bg-base-200/80 border-base-content/10">
+                        {% for code, label in target_lang_choices %}
+                            <option value="{{ code }}" {% if prefill_target == code %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Lier à une série (optionnel)</span></label>
+                    <select id="input-series-id" class="select select-bordered w-full rounded-xl bg-base-200/80 border-base-content/10">
+                        <option value="">Aucune série liée</option>
+                        {% for us in user_series_list %}
+                            <option value="{{ us.series.id }}" {% if prefill_series_id == us.series.id|stringformat:"s" %}selected{% endif %}>{{ us.series.title }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <label class="label cursor-pointer gap-2.5 p-0">
+                    <input type="checkbox" id="input-skip-free-text" class="checkbox checkbox-primary checkbox-sm" />
+                    <span class="label-text text-xs text-base-content/75">Bulles uniquement (conserver les effets/titres dessinés en VO)</span>
+                </label>
+                <button type="submit" id="btn-start-url" class="btn btn-primary rounded-full px-6 gap-2 font-semibold">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
+                    </svg>
+                    Scanner & Traduire
+                </button>
+            </div>
+        </form>
+
+        <!-- Tab 2: Temporary Local Images Form -->
+        <form id="upload-translate-form" class="relative space-y-4 hidden">
+            <div class="form-control">
+                <label class="label py-1">
+                    <span class="label-text text-xs font-semibold uppercase tracking-wider text-base-content/65">Sélectionner une ou plusieurs planches (JPG, PNG, WebP)</span>
+                </label>
+                <input
+                    type="file"
+                    id="input-upload-files"
+                    accept="image/*"
+                    multiple
+                    class="file-input file-input-bordered file-input-primary w-full rounded-xl bg-base-200/80"
+                />
+                <span class="text-xs text-base-content/50 mt-1.5">
+                    Traitement 100 % en mémoire vive — aucune planche n'est enregistrée sur le serveur.
+                </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div class="form-control sm:col-span-2">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Titre (pour l'historique)</span></label>
+                    <input type="text" id="input-upload-title" placeholder="Ex : Solo Leveling — Chapitre 45" class="input input-bordered w-full rounded-xl bg-base-200/80 border-base-content/10" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Langue source</span></label>
+                    <select id="input-upload-source-lang" class="select select-bordered w-full rounded-xl bg-base-200/80 border-base-content/10">
+                        {% for code, label in source_lang_choices %}
+                            <option value="{{ code }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-medium text-base-content/65">Traduire en</span></label>
+                    <select id="input-upload-target-lang" class="select select-bordered w-full rounded-xl bg-base-200/80 border-base-content/10">
+                        {% for code, label in target_lang_choices %}
+                            <option value="{{ code }}" {% if code == 'fr' %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="flex justify-end pt-1">
+                <button type="submit" id="btn-start-upload" class="btn btn-primary rounded-full px-6 gap-2 font-semibold">
+                    Traduire mes planches
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Progressive Immersive Reader Workspace -->
+    <section id="reader-workspace" class="hidden space-y-4">
+        <!-- Sticky Glass Reader Controls -->
+        <div id="reader-controls-bar" class="sticky top-[4.25rem] z-30 mt-dock rounded-2xl p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <h2 id="reader-title" class="font-display font-bold text-base sm:text-lg truncate">Chapitre</h2>
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/65 mt-0.5">
+                        <span id="reader-progress-text" class="font-mono-num">Préparation…</span>
+                        <span id="reader-lang-badge" class="px-2 py-0.5 rounded-full bg-primary/20 text-primary font-mono-num font-bold text-[10px] hidden"></span>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="btn-toggle-vo" onclick="toggleOriginalView()" class="btn btn-xs sm:btn-sm btn-outline rounded-full gap-1.5">
+                        <span id="btn-toggle-vo-label">Voir la VO</span>
+                    </button>
+                    <button type="button" id="btn-toggle-layout" onclick="toggleReaderLayout()" class="btn btn-xs sm:btn-sm btn-ghost rounded-full gap-1.5">
+                        <span id="btn-toggle-layout-label">Mode Manga (Page)</span>
+                    </button>
+                    <button type="button" id="btn-open-mark-read" onclick="openMarkReadBar()" class="btn btn-xs sm:btn-sm btn-primary rounded-full gap-1.5">
+                        ✓ Marquer lu
+                    </button>
+                </div>
+            </div>
+
+            <!-- Slim Progress Bar -->
+            <progress id="reader-progress-bar" class="progress progress-primary w-full h-1.5" value="0" max="100"></progress>
+
+            <!-- Mark as Read Inline Bar -->
+            <div id="mark-read-bar" class="hidden pt-3 border-t border-base-content/10 flex flex-wrap items-end gap-3">
+                <div class="form-control flex-1 min-w-[180px]">
+                    <label class="label py-0.5"><span class="label-text text-xs">Série de votre bibliothèque</span></label>
+                    <select id="mark-read-series" class="select select-bordered select-sm w-full rounded-xl">
+                        <option value="">Choisir une série…</option>
+                        {% for us in user_series_list %}
+                            <option value="{{ us.series.id }}">{{ us.series.title }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control w-32">
+                    <label class="label py-0.5"><span class="label-text text-xs">Chapitre n°</span></label>
+                    <input type="number" id="mark-read-chapter" min="0.01" step="any" class="input input-bordered input-sm w-full rounded-xl font-mono-num" />
+                </div>
+                <button type="button" onclick="submitMarkAsRead()" class="btn btn-sm btn-primary rounded-full px-4">Enregistrer</button>
+                <button type="button" onclick="document.getElementById('mark-read-bar').classList.add('hidden')" class="btn btn-sm btn-ghost rounded-full">Fermer</button>
+            </div>
+
+            <!-- Page-by-page navigation (visible in Manga mode) -->
+            <div id="manga-pager" class="hidden flex items-center justify-center gap-3 pt-1">
+                <button type="button" onclick="changeMangaPage(-1)" class="btn btn-xs sm:btn-sm btn-outline rounded-full">← Précédente</button>
+                <span id="manga-pager-label" class="text-xs sm:text-sm font-mono-num font-semibold">Page 1 / 1</span>
+                <button type="button" onclick="changeMangaPage(1)" class="btn btn-xs sm:btn-sm btn-outline rounded-full">Suivante →</button>
+            </div>
+        </div>
+
+        <p class="text-xs text-center text-base-content/50">
+            Astuce : cliquez sur n'importe quelle bulle traduite pour inspecter instantanément la version originale (VO).
+        </p>
+
+        <!-- Pages Container -->
+        <div id="reader-pages" class="max-w-3xl mx-auto rounded-2xl overflow-hidden shadow-2xl webtoon-seamless bg-black"></div>
+
+        <!-- Bottom Chapter Navigation Bridge (Prev / Auto-Mark Read / Next / Follow Series) -->
+        <div id="reader-chapter-footer" class="max-w-3xl mx-auto mt-surface rounded-2xl p-4 sm:p-5 space-y-3 hidden">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <button type="button" id="btn-prev-chapter" onclick="goToNeighborChapter('prev')" class="btn btn-sm btn-ghost border border-base-content/10 rounded-full gap-1.5 hidden">
+                    ← Chapitre précédent
+                </button>
+
+                <div class="flex-1 flex flex-wrap items-center justify-center gap-3">
+                    <label class="label cursor-pointer gap-2 p-0">
+                        <input type="checkbox" id="chk-auto-mark-next" class="checkbox checkbox-primary checkbox-xs" checked />
+                        <span class="label-text text-xs text-base-content/75">Marquer ce chapitre lu automatiquement au passage au suivant</span>
+                    </label>
+                </div>
+
+                <button type="button" id="btn-next-chapter" onclick="goToNeighborChapter('next')" class="btn btn-sm btn-primary rounded-full px-5 gap-1.5 font-semibold hidden">
+                    Chapitre suivant →
+                </button>
+            </div>
+
+            <div id="reader-follow-series-bar" class="hidden pt-3 border-t border-base-content/8 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="text-base-content/60">Cette série n'est pas encore liée à votre bibliothèque.</span>
+                <a id="btn-follow-series-link" href="{% url 'tracker:add_series' %}" class="btn btn-xs btn-outline rounded-full">
+                    + Suivre cette série (AniList)
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <!-- Translation History (Modern Chapter Cards, Zero Stored Images) -->
+    <section class="space-y-4">
+        <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <span class="mt-section-bar"></span>
+                <div>
+                    <h2 class="font-display text-lg sm:text-xl font-bold">Chapitres récemment traduits</h2>
+                    <p class="text-xs text-base-content/55">Seuls les liens et métadonnées sont enregistrés — aucune image n'est stockée.</p>
+                </div>
+            </div>
+        </div>
+
+        {% if history %}
+        <div class="mt-surface rounded-2xl divide-y divide-base-content/8 overflow-hidden">
+            {% for item in history %}
+            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-base-content/5 transition-colors">
+                <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-display font-semibold text-sm sm:text-base truncate" title="{{ item.title }}">{{ item.title }}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold uppercase bg-primary/15 text-primary">
+                            {{ item.source_lang }} → {{ item.target_lang }}
+                        </span>
+                        {% if item.marked_as_read %}
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400">Lu ✓</span>
+                        {% endif %}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/50">
+                        <span class="font-mono-num">{{ item.pages_count }} planche{{ item.pages_count|pluralize }}</span>
+                        <span>•</span>
+                        {% if item.source_url %}
+                        <a href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">
+                            {{ item.source_site|default:"Source" }}
+                        </a>
+                        {% else %}
+                        <span>Import temporaire</span>
+                        {% endif %}
+                        <span>•</span>
+                        <span>{{ item.last_opened_at|date:"d/m/Y · H:i" }}</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    {% if item.source_url %}
+                    <button
+                        type="button"
+                        onclick="relaunchHistory('{{ item.source_url|escapejs }}', '{{ item.source_lang|escapejs }}', '{{ item.target_lang|escapejs }}', '{{ item.series_id|default:'' }}')"
+                        class="btn btn-xs sm:btn-sm btn-primary rounded-full px-4">
+                        Relancer
+                    </button>
+                    {% endif %}
+                    <form method="post" action="{% url 'translator:delete_history' item.id %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-xs sm:btn-sm btn-ghost text-error hover:bg-error/10 rounded-full" title="Supprimer">✕</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="mt-surface rounded-2xl py-12 px-6 text-center text-sm text-base-content/55">
+            Aucun chapitre traduit pour le moment. Collez un lien ci-dessus pour lancer votre première traduction !
+        </div>
+        {% endif %}
+    </section>
+</div>
+
+<script>
+    const CSRF_TOKEN = "{{ csrf_token }}";
+    const TRANSLATOR_PUBLIC_URL = "{{ translator_public_url|escapejs }}";
+    const URLS = {
+        health: "{% url 'translator:api_health' %}",
+        extract: "{% url 'translator:api_extract' %}",
+        translatePage: TRANSLATOR_PUBLIC_URL
+            ? `${TRANSLATOR_PUBLIC_URL}/api/translate-page`
+            : "{% url 'translator:api_translate_page' %}",
+        useDirectWorker: Boolean(TRANSLATOR_PUBLIC_URL),
+        recordUpload: "{% url 'translator:api_record_upload' %}",
+        markReadBase: "/translator/history/",
+    };
+
+    const state = {
+        mode: "url",             // "url" | "upload"
+        layout: "webtoon",       // "webtoon" | "manga"
+        showOriginal: false,
+        historyId: null,
+        chapterTitle: "",
+        chapterNumber: null,
+        seriesId: "",
+        sourceLang: "auto",
+        targetLang: "fr",
+        skipFreeText: false,
+        referer: null,
+        nextChapterUrl: null,
+        prevChapterUrl: null,
+        pages: [],               // [{index, url?, file?, status, data?}]
+        completed: 0,
+        currentMangaPage: 0,
+        sessionToken: 0,
+    };
+
+    // Check worker availability on page load
+    async function checkWorkerHealth() {
+        const badge = document.getElementById("worker-status-badge");
+        try {
+            const resp = await fetch(URLS.health);
+            if (resp.ok) {
+                const data = await resp.json();
+                badge.className = "badge badge-success badge-lg shrink-0 gap-2 px-3 text-xs font-semibold";
+                badge.innerHTML = `● Moteur prêt`;
+                return;
+            }
+        } catch (e) {}
+        badge.className = "badge badge-warning gap-2 py-3 px-3 text-xs";
+        badge.title = "Lancez : uvicorn translator_service.main:app --port 8001";
+        badge.innerHTML = "● Moteur hors ligne (lancez translator_service)";
+    }
+    checkWorkerHealth();
+
+    function switchInputTab(tab) {
+        const urlForm = document.getElementById("url-translate-form");
+        const uploadForm = document.getElementById("upload-translate-form");
+        const btnUrl = document.getElementById("tab-btn-url");
+        const btnUpload = document.getElementById("tab-btn-upload");
+
+        hideError();
+        if (tab === "url") {
+            urlForm.classList.remove("hidden");
+            uploadForm.classList.add("hidden");
+            btnUrl.className = "btn btn-sm btn-primary rounded-full gap-2 px-4";
+            btnUpload.className = "btn btn-sm btn-ghost rounded-full gap-2 px-4";
+        } else {
+            urlForm.classList.add("hidden");
+            uploadForm.classList.remove("hidden");
+            btnUrl.className = "btn btn-sm btn-ghost rounded-full gap-2 px-4";
+            btnUpload.className = "btn btn-sm btn-primary rounded-full gap-2 px-4";
+        }
+    }
+
+    function showError(msg) {
+        const box = document.getElementById("translator-error");
+        document.getElementById("translator-error-text").textContent = msg;
+        box.classList.remove("hidden");
+    }
+    function hideError() {
+        document.getElementById("translator-error").classList.add("hidden");
+    }
+
+    // Crisp hard outline (ZERO blur radius!) used ONLY on genuinely complex/textured artwork
+    function buildStrokeShadow(strokeColor, isComplexBg) {
+        if (!isComplexBg || !strokeColor) return "none";
+        const c = strokeColor;
+        return [
+            `-1.5px -1.5px 0 ${c}`, `1.5px -1.5px 0 ${c}`,
+            `-1.5px  1.5px 0 ${c}`, `1.5px  1.5px 0 ${c}`,
+            `0px -1.5px 0 ${c}`, `0px  1.5px 0 ${c}`,
+            `-1.5px 0px 0 ${c}`, `1.5px 0px 0 ${c}`,
+        ].join(", ");
+    }
+
+    // Binary-search optimal font size inside inner <span class="bubble-text"> so translated text
+    // fills the bubble naturally with balanced comic-style line breaks and zero overflow!
+    // Binary-search optimal font size inside inner <span class="bubble-text">, anchored to the
+    // original English line height so translated text matches original visual scale & never drifts!
+    function fitBubbleFontSize(boxEl) {
+        if (boxEl.classList.contains("server-hotspot")) return;
+        const span = boxEl.querySelector(".bubble-text");
+        if (!span) return;
+        const maxW = Math.max(8, boxEl.clientWidth - 12);
+        const maxH = Math.max(8, boxEl.clientHeight - 4);
+        if (maxW < 10 || maxH < 10) return;
+
+        // Anchor maximum font size to original OCR line height on the rendered image!
+        const stage = boxEl.closest(".manga-page-stage");
+        const lineHPct = parseFloat(boxEl.dataset.avgLineHPct || "0");
+        let origLinePx = 0;
+        if (stage && lineHPct > 0 && stage.clientHeight > 0) {
+            origLinePx = (lineHPct / 100) * stage.clientHeight;
+        }
+
+        const heightCap = origLinePx > 6
+            ? Math.min(54, Math.max(11, Math.round(origLinePx * 0.96)))
+            : Math.min(48, Math.max(14, Math.floor(maxH * 0.82)));
+
+        let lo = 9;
+        let hi = Math.min(heightCap, Math.max(12, Math.floor(maxH * 0.92)));
+        let best = lo;
+
+        while (lo <= hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            span.style.fontSize = mid + "px";
+            if (span.scrollWidth <= maxW && span.scrollHeight <= maxH) {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        span.style.fontSize = best + "px";
+    }
+
+    function refitAllBubbles(container) {
+        const boxes = (container || document).querySelectorAll(".bubble-box");
+        boxes.forEach(fitBubbleFontSize);
+    }
+
+    const resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+            refitAllBubbles(entry.target);
+        }
+    });
+
+    function createPagePlaceholder(page) {
+        const wrapper = document.createElement("div");
+        wrapper.id = `page-slot-${page.index}`;
+        wrapper.className = "page-slot-card rounded-xl overflow-hidden shadow bg-base-100 border border-base-300";
+        wrapper.innerHTML = `
+            <div id="page-header-${page.index}" class="page-slot-header flex items-center justify-between px-4 py-2 bg-base-200/70 text-xs text-base-content/70">
+                <span class="font-semibold">Planche ${page.index}</span>
+                <span id="page-status-${page.index}" class="flex items-center gap-1.5">
+                    <span class="loading loading-spinner loading-xs"></span>
+                    En attente…
+                </span>
+            </div>
+            <div id="page-body-${page.index}" class="min-h-[180px] flex items-center justify-center bg-base-200/30 p-6 text-sm text-base-content/50">
+                Traduction en file d'attente…
+            </div>
+        `;
+        return wrapper;
+    }
+
+    function renderTranslatedPage(page) {
+        const body = document.getElementById(`page-body-${page.index}`);
+        const statusEl = document.getElementById(`page-status-${page.index}`);
+        const headerEl = document.getElementById(`page-header-${page.index}`);
+        if (!body || !page.data) return;
+
+        const d = page.data;
+        if (d.skipped_reason === "credit_page") {
+            statusEl.innerHTML = `<span class="badge badge-ghost badge-xs">Crédits conservés en VO</span>`;
+        } else {
+            statusEl.innerHTML = `<span class="badge badge-success badge-xs">${d.bubbles_count} bulle${d.bubbles_count > 1 ? "s" : ""}</span>`;
+        }
+        if (headerEl) headerEl.classList.add("page-done");
+
+        const stage = document.createElement("div");
+        stage.className = "manga-page-stage";
+
+        const renderedSrc = d.translated_image || d.cleaned_image;
+        const img = document.createElement("img");
+        img.src = state.showOriginal ? d.original_image : renderedSrc;
+        img.alt = `Planche ${page.index}`;
+        img.dataset.originalSrc = d.original_image;
+        img.dataset.cleanedSrc = renderedSrc;
+
+        const layer = document.createElement("div");
+        layer.className = "bubble-layer";
+        if (state.showOriginal) layer.classList.add("hidden");
+
+        for (const b of d.bubbles) {
+            const box = document.createElement("div");
+            box.className = "bubble-box";
+            box.style.left = `${b.x_pct}%`;
+            box.style.top = `${b.y_pct}%`;
+            box.style.width = `${b.w_pct}%`;
+            box.style.height = `${b.h_pct}%`;
+            box.title = `Original : ${b.original_text} (cliquer pour voir la VO)`;
+            box.dataset.translated = b.translated_text;
+            box.dataset.original = b.original_text;
+
+            if (d.rendered_on_image) {
+                // Text is already typeset directly into the oval bubble on the image!
+                // Keep a strictly invisible hotspot that shows the original VO ONLY when clicked.
+                box.classList.add("server-hotspot");
+                const span = document.createElement("span");
+                span.className = "bubble-text text-xs p-1";
+                span.textContent = b.original_text;
+                box.appendChild(span);
+
+                box.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    box.classList.toggle("peek-original");
+                });
+            } else {
+                const align = b.align || "center";
+                box.style.textAlign = align;
+                box.style.justifyContent = align === "left" ? "flex-start" : (align === "right" ? "flex-end" : "center");
+                box.dataset.avgLineHPct = String(b.avg_line_h_pct || 0);
+
+                const span = document.createElement("span");
+                span.className = "bubble-text " + (b.is_shouting ? "comic-shout" : "comic-dialogue");
+                span.style.color = b.text_color || "#111111";
+                span.style.fontWeight = String(b.font_weight || (b.is_bold ? 700 : 400));
+                span.style.fontStyle = b.is_italic ? "italic" : "normal";
+                span.style.textTransform = b.is_uppercase ? "uppercase" : "none";
+                span.style.textWrap = align === "center" ? "balance" : "pretty";
+                span.style.textShadow = buildStrokeShadow(b.stroke_color, b.is_complex_bg);
+                span.textContent = b.translated_text;
+
+                box.appendChild(span);
+
+                box.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    const isPeeking = box.classList.toggle("peek-original");
+                    span.textContent = isPeeking ? box.dataset.original : box.dataset.translated;
+                    fitBubbleFontSize(box);
+                });
+            }
+
+            layer.appendChild(box);
+        }
+
+        stage.appendChild(img);
+        stage.appendChild(layer);
+
+        body.className = "p-0";
+        body.innerHTML = "";
+        body.appendChild(stage);
+
+        const doFit = () => {
+            refitAllBubbles(stage);
+            resizeObserver.observe(stage);
+            if (document.fonts && document.fonts.ready) {
+                document.fonts.ready.then(() => refitAllBubbles(stage));
+            }
+        };
+        if (img.complete) {
+            requestAnimationFrame(doFit);
+        } else {
+            img.addEventListener("load", () => requestAnimationFrame(doFit));
+        }
+
+        // Update detected language badge once available
+        if (d.detected_lang) {
+            const langBadge = document.getElementById("reader-lang-badge");
+            langBadge.textContent = `${d.detected_lang.toUpperCase()} → ${d.target_lang.toUpperCase()}`;
+            langBadge.classList.remove("hidden");
+        }
+    }
+
+    function renderPageError(page, errorMsg) {
+        const body = document.getElementById(`page-body-${page.index}`);
+        const statusEl = document.getElementById(`page-status-${page.index}`);
+        if (!body) return;
+        statusEl.innerHTML = `<span class="badge badge-error badge-xs text-white">Erreur</span>`;
+        body.className = "p-6 text-center space-y-3 bg-base-200/40";
+        body.innerHTML = `
+            <p class="text-sm text-error">${errorMsg}</p>
+            <button type="button" class="btn btn-xs btn-outline" onclick="retryPage(${page.index})">Réessayer</button>
+        `;
+    }
+
+    function updateProgressUI() {
+        const total = state.pages.length;
+        const done = state.completed;
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        document.getElementById("reader-progress-bar").value = pct;
+        document.getElementById("reader-progress-text").textContent =
+            done < total
+                ? `Traduction en cours : ${done} / ${total} planches…`
+                : `Terminé : ${total} planche${total > 1 ? "s" : ""} traduite${total > 1 ? "s" : ""}`;
+    }
+
+    async function translateSinglePage(page, token, attempt = 1) {
+        if (token !== state.sessionToken) return;
+        const statusEl = document.getElementById(`page-status-${page.index}`);
+        if (statusEl) {
+            statusEl.innerHTML = `<span class="loading loading-spinner loading-xs text-primary"></span> ${attempt > 1 ? "Nouvel essai…" : "Traduction…"}`;
+        }
+
+        try {
+            let resp;
+            const reqHeaders = URLS.useDirectWorker ? {} : { "X-CSRFToken": CSRF_TOKEN };
+            if (page.file) {
+                const fd = new FormData();
+                fd.append("file", page.file);
+                fd.append("source_lang", state.sourceLang);
+                fd.append("target_lang", state.targetLang);
+                fd.append("chapter_title", state.chapterTitle || "");
+                fd.append("chapter_session_id", String(state.historyId || state.sessionToken));
+                fd.append("skip_free_text", state.skipFreeText ? "true" : "false");
+                resp = await fetch(URLS.translatePage, {
+                    method: "POST",
+                    headers: reqHeaders,
+                    body: fd,
+                });
+            } else {
+                resp = await fetch(URLS.translatePage, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...reqHeaders,
+                    },
+                    body: JSON.stringify({
+                        image_url: page.url,
+                        referer: state.referer,
+                        source_lang: state.sourceLang,
+                        target_lang: state.targetLang,
+                        chapter_title: state.chapterTitle || null,
+                        chapter_session_id: String(state.historyId || state.sessionToken),
+                        skip_free_text: state.skipFreeText,
+                    }),
+                });
+            }
+
+            if (token !== state.sessionToken) return;
+            const data = await resp.json();
+            if (!resp.ok) {
+                // Automatic 1-time retry on transient 502/503/504 timeout
+                if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < 2) {
+                    return await translateSinglePage(page, token, attempt + 1);
+                }
+                throw new Error(data.error || "Erreur lors de la traduction.");
+            }
+            page.data = data;
+            page.status = "done";
+            renderTranslatedPage(page);
+            state.completed += 1;
+            updateProgressUI();
+        } catch (err) {
+            if (token !== state.sessionToken) return;
+            page.status = "error";
+            renderPageError(page, err.message || "Impossible de traduire cette planche.");
+            state.completed += 1;
+            updateProgressUI();
+        }
+    }
+
+    async function retryPage(pageIndex) {
+        const page = state.pages.find((p) => p.index === pageIndex);
+        if (!page) return;
+        state.completed = Math.max(0, state.completed - 1);
+        updateProgressUI();
+        await translateSinglePage(page, state.sessionToken);
+    }
+
+    async function runProgressiveQueue(token) {
+        // Sequential (concurrency = 1) gives 100% of CPU cores to each page in reading order:
+        // Page 1 appears 2-3x faster and pages never starve each other into 504 timeouts!
+        for (let i = 0; i < state.pages.length; i++) {
+            if (token !== state.sessionToken) return;
+            await translateSinglePage(state.pages[i], token);
+        }
+    }
+
+    function openReaderWorkspace(title, pages) {
+        state.pages = pages;
+        state.completed = 0;
+        state.currentMangaPage = 0;
+        state.showOriginal = false;
+
+        document.getElementById("reader-title").textContent = title;
+        document.getElementById("reader-lang-badge").classList.add("hidden");
+        document.getElementById("btn-toggle-vo-label").textContent = "Voir la VO";
+        document.getElementById("mark-read-bar").classList.add("hidden");
+
+        const container = document.getElementById("reader-pages");
+        container.innerHTML = "";
+        for (const page of pages) {
+            container.appendChild(createPagePlaceholder(page));
+        }
+
+        const workspace = document.getElementById("reader-workspace");
+        workspace.classList.remove("hidden");
+        applyReaderLayout();
+        updateProgressUI();
+        workspace.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function toggleOriginalView() {
+        state.showOriginal = !state.showOriginal;
+        document.getElementById("btn-toggle-vo-label").textContent = state.showOriginal
+            ? "Voir la traduction"
+            : "Voir la VO";
+
+        document.querySelectorAll(".manga-page-stage").forEach((stage) => {
+            const img = stage.querySelector("img");
+            const layer = stage.querySelector(".bubble-layer");
+            if (img) {
+                img.src = state.showOriginal ? img.dataset.originalSrc : img.dataset.cleanedSrc;
+            }
+            if (layer) {
+                layer.classList.toggle("hidden", state.showOriginal);
+                if (!state.showOriginal) requestAnimationFrame(() => refitAllBubbles(stage));
+            }
+        });
+    }
+
+    function toggleReaderLayout() {
+        state.layout = state.layout === "webtoon" ? "manga" : "webtoon";
+        applyReaderLayout();
+    }
+
+    function applyReaderLayout() {
+        const pager = document.getElementById("manga-pager");
+        const btnLabel = document.getElementById("btn-toggle-layout-label");
+        const pagesContainer = document.getElementById("reader-pages");
+        const slots = document.querySelectorAll("[id^='page-slot-']");
+
+        if (state.layout === "manga") {
+            pagesContainer.classList.remove("webtoon-seamless");
+            btnLabel.textContent = "Mode Webtoon (Scroll)";
+            pager.classList.remove("hidden");
+            slots.forEach((slot, idx) => {
+                slot.classList.toggle("hidden", idx !== state.currentMangaPage);
+            });
+            document.getElementById("manga-pager-label").textContent =
+                `Page ${state.currentMangaPage + 1} / ${Math.max(1, state.pages.length)}`;
+            const activeSlot = slots[state.currentMangaPage];
+            if (activeSlot) requestAnimationFrame(() => refitAllBubbles(activeSlot));
+        } else {
+            pagesContainer.classList.add("webtoon-seamless");
+            btnLabel.textContent = "Mode Manga (Page)";
+            pager.classList.add("hidden");
+            slots.forEach((slot) => slot.classList.remove("hidden"));
+            requestAnimationFrame(() => refitAllBubbles());
+        }
+    }
+
+    function changeMangaPage(delta) {
+        if (!state.pages.length) return;
+        const next = Math.max(0, Math.min(state.pages.length - 1, state.currentMangaPage + delta));
+        if (next !== state.currentMangaPage) {
+            state.currentMangaPage = next;
+            applyReaderLayout();
+            document.getElementById("reader-workspace").scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+    }
+
+    document.addEventListener("keydown", (e) => {
+        if (state.layout !== "manga" || document.getElementById("reader-workspace").classList.contains("hidden")) {
+            return;
+        }
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+        if (e.key === "ArrowRight") changeMangaPage(1);
+        if (e.key === "ArrowLeft") changeMangaPage(-1);
+    });
+
+    function openMarkReadBar() {
+        if (!state.historyId) return;
+        const bar = document.getElementById("mark-read-bar");
+        bar.classList.toggle("hidden");
+        if (state.seriesId) {
+            document.getElementById("mark-read-series").value = state.seriesId;
+        }
+        if (state.chapterNumber) {
+            document.getElementById("mark-read-chapter").value = state.chapterNumber;
+        }
+    }
+
+    async function submitMarkAsRead() {
+        if (!state.historyId) return;
+        const seriesId = document.getElementById("mark-read-series").value;
+        const chapterNum = document.getElementById("mark-read-chapter").value;
+        const fd = new FormData();
+        fd.append("series_id", seriesId);
+        fd.append("chapter_number", chapterNum);
+
+        try {
+            const resp = await fetch(`${URLS.markReadBase}${state.historyId}/mark-read/`, {
+                method: "POST",
+                headers: { "X-CSRFToken": CSRF_TOKEN },
+                body: fd,
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showToast(data.error || "Impossible d'enregistrer.", "error");
+                return;
+            }
+            showToast(data.message, "success");
+            document.getElementById("mark-read-bar").classList.add("hidden");
+        } catch (err) {
+            showToast("Erreur réseau.", "error");
+        }
+    }
+
+    // URL Form submission
+    document.getElementById("url-translate-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        hideError();
+
+        const url = document.getElementById("input-chapter-url").value.trim();
+        const sourceLang = document.getElementById("input-source-lang").value;
+        const targetLang = document.getElementById("input-target-lang").value;
+        const seriesId = document.getElementById("input-series-id").value;
+
+        const btn = document.getElementById("btn-start-url");
+        btn.disabled = true;
+        btn.innerHTML = `<span class="loading loading-spinner loading-sm"></span> Scan en cours…`;
+
+        try {
+            const resp = await fetch(URLS.extract, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": CSRF_TOKEN,
+                },
+                body: JSON.stringify({
+                    url,
+                    source_lang: sourceLang,
+                    target_lang: targetLang,
+                    series_id: seriesId || null,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showError(data.error || "Impossible de scanner ce lien.");
+                return;
+            }
+
+            state.sessionToken += 1;
+            state.mode = "url";
+            state.historyId = data.history_id;
+            state.chapterTitle = data.title || "";
+            state.chapterNumber = data.chapter_number;
+            state.seriesId = seriesId;
+            state.sourceLang = sourceLang;
+            state.targetLang = targetLang;
+            state.skipFreeText = document.getElementById("input-skip-free-text").checked;
+            state.referer = data.referer;
+            state.nextChapterUrl = data.next_chapter_url || null;
+            state.prevChapterUrl = data.prev_chapter_url || null;
+            updateChapterFooterNav();
+
+            const pages = (data.pages || []).map((p) => ({
+                index: p.index,
+                url: p.url,
+                status: "pending",
+            }));
+            openReaderWorkspace(data.title || "Chapitre traduit", pages);
+            runProgressiveQueue(state.sessionToken);
+        } catch (err) {
+            showError("Erreur réseau lors du scan du chapitre.");
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = `Scanner & Traduire`;
+        }
+    });
+
+    // Local Temporary Upload Form submission
+    document.getElementById("upload-translate-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        hideError();
+
+        const filesInput = document.getElementById("input-upload-files");
+        const files = Array.from(filesInput.files || []);
+        if (!files.length) {
+            showError("Sélectionnez au moins une image à traduire.");
+            return;
+        }
+
+        // Natural sort by filename (page_1, page_2, ..., page_10)
+        files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+
+        const title = document.getElementById("input-upload-title").value.trim() || `Planches (${files.length})`;
+        const sourceLang = document.getElementById("input-upload-source-lang").value;
+        const targetLang = document.getElementById("input-upload-target-lang").value;
+
+        state.sessionToken += 1;
+        state.mode = "upload";
+        state.chapterTitle = title;
+        state.sourceLang = sourceLang;
+        state.targetLang = targetLang;
+        state.skipFreeText = document.getElementById("input-skip-free-text").checked;
+        state.referer = null;
+        state.chapterNumber = null;
+
+        try {
+            const resp = await fetch(URLS.recordUpload, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": CSRF_TOKEN,
+                },
+                body: JSON.stringify({
+                    title,
+                    pages_count: files.length,
+                    source_lang: sourceLang,
+                    target_lang: targetLang,
+                }),
+            });
+            if (resp.ok) {
+                const rec = await resp.json();
+                state.historyId = rec.history_id;
+            }
+        } catch (err) {}
+
+        const pages = files.map((file, i) => ({
+            index: i + 1,
+            file,
+            status: "pending",
+        }));
+        openReaderWorkspace(title, pages);
+        runProgressiveQueue(state.sessionToken);
+    });
+
+    function cleanSeriesTitleForSearch(rawTitle) {
+        return (rawTitle || "")
+            .replace(/\s*[-—|:]\s*(?:read\s+online|asura\s*scans?|mangadex|webtoon|scans?).*$/i, "")
+            .replace(/\s*(?:chapter|chapitre|chap|ch|ep)\.?\s*\d+(?:\.\d+)?.*$/i, "")
+            .trim();
+    }
+
+    function updateChapterFooterNav() {
+        const footer = document.getElementById("reader-chapter-footer");
+        const btnPrev = document.getElementById("btn-prev-chapter");
+        const btnNext = document.getElementById("btn-next-chapter");
+        const followBar = document.getElementById("reader-follow-series-bar");
+        const followLink = document.getElementById("btn-follow-series-link");
+        if (!footer) return;
+
+        const hasNav = Boolean(state.prevChapterUrl || state.nextChapterUrl || !state.seriesId);
+        footer.classList.toggle("hidden", !hasNav || state.mode !== "url");
+        btnPrev.classList.toggle("hidden", !state.prevChapterUrl);
+        btnNext.classList.toggle("hidden", !state.nextChapterUrl);
+
+        if (!state.seriesId && state.chapterTitle) {
+            const q = cleanSeriesTitleForSearch(state.chapterTitle);
+            followLink.href = "{% url 'tracker:add_series' %}?q=" + encodeURIComponent(q);
+            followBar.classList.remove("hidden");
+        } else {
+            followBar.classList.add("hidden");
+        }
+    }
+
+    async function goToNeighborChapter(direction) {
+        const targetUrl = direction === "next" ? state.nextChapterUrl : state.prevChapterUrl;
+        if (!targetUrl) return;
+
+        // Auto-mark current chapter read when advancing to next chapter (if linked & checked)
+        const autoMark = document.getElementById("chk-auto-mark-next")?.checked;
+        if (direction === "next" && autoMark && state.historyId && state.seriesId && state.chapterNumber) {
+            try {
+                const fd = new FormData();
+                fd.append("series_id", state.seriesId);
+                fd.append("chapter_number", String(state.chapterNumber));
+                const r = await fetch(`${URLS.markReadBase}${state.historyId}/mark-read/`, {
+                    method: "POST",
+                    headers: { "X-CSRFToken": CSRF_TOKEN },
+                    body: fd,
+                });
+                if (r.ok) {
+                    const d = await r.json();
+                    showToast(d.message, "success");
+                }
+            } catch (e) {}
+        }
+
+        relaunchHistory(targetUrl, state.sourceLang, state.targetLang, state.seriesId);
+    }
+
+    function relaunchHistory(url, sourceLang, targetLang, seriesId) {
+        switchInputTab("url");
+        document.getElementById("input-chapter-url").value = url;
+        document.getElementById("input-source-lang").value = sourceLang || "auto";
+        document.getElementById("input-target-lang").value = targetLang || "fr";
+        document.getElementById("input-series-id").value = seriesId || "";
+        document.getElementById("url-translate-form").requestSubmit();
+    }
+
+    // Auto-start if prefilled via query string
+    if ("{{ prefill_url|escapejs }}" && {{ autostart|yesno:"true,false" }}) {
+        document.getElementById("url-translate-form").requestSubmit();
+    }
+
+    // Immersive Reader Auto-Hide Chrome (Topbar + Reader Controls + Mobile Dock)
+    // Hides smoothly when scrolling down inside the manga, reappears immediately on scroll up or chapter end!
+    (function setupImmersiveReaderScroll() {
+        let lastScrollY = window.scrollY;
+        let ticking = false;
+        const hairline = document.getElementById("reader-scroll-hairline");
+
+        function showChrome() {
+            document.body.classList.remove("reader-chrome-hidden");
+        }
+
+        function hideChrome() {
+            // Never hide while user is typing in "Marquer lu" bar
+            const markBar = document.getElementById("mark-read-bar");
+            if (markBar && !markBar.classList.contains("hidden")) return;
+            document.body.classList.add("reader-chrome-hidden");
+        }
+
+        function updateScroll() {
+            ticking = false;
+            const workspace = document.getElementById("reader-workspace");
+            const pagesEl = document.getElementById("reader-pages");
+            const y = window.scrollY;
+
+            if (!workspace || workspace.classList.contains("hidden") || !pagesEl) {
+                showChrome();
+                lastScrollY = y;
+                return;
+            }
+
+            const pagesRect = pagesEl.getBoundingClientRect();
+            const pagesTopAbs = y + pagesRect.top;
+            const pagesHeight = Math.max(1, pagesEl.scrollHeight);
+
+            // Update 2px top reading progress hairline
+            if (hairline) {
+                const progress = Math.max(0, Math.min(100, ((y - pagesTopAbs + window.innerHeight * 0.4) / pagesHeight) * 100));
+                hairline.style.width = `${progress.toFixed(1)}%`;
+            }
+
+            const delta = y - lastScrollY;
+            const inReadingZone = y > pagesTopAbs + 40;
+            const nearBottom = (y + window.innerHeight) >= (document.documentElement.scrollHeight - 160);
+
+            if (!inReadingZone || nearBottom) {
+                showChrome();
+            } else if (delta > 12) {
+                hideChrome();
+            } else if (delta < -10) {
+                showChrome();
+            }
+
+            lastScrollY = y;
+        }
+
+        window.addEventListener("scroll", () => {
+            if (!ticking) {
+                ticking = true;
+                requestAnimationFrame(updateScroll);
+            }
+        }, { passive: true });
+
+        // Tap/click on non-bubble area of a manga page toggles chrome (Webtoon / Mihon feel)
+        document.getElementById("reader-pages")?.addEventListener("click", (e) => {
+            if (e.target.closest(".bubble-box") || e.target.closest("button") || e.target.closest("a")) {
+                return;
+            }
+            document.body.classList.toggle("reader-chrome-hidden");
+        });
+    })();
+</script>
+{% endblock %}
