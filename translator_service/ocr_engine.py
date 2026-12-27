@@ -396,8 +396,9 @@ def detect_ocr_lines_in_regions(
                     min_confidence=0.76,
                 )
                 for fl in fallback_lines:
-                    # Keep only clear real words/phrases (>= 4 alpha chars) on empty bands
-                    if len(re.findall(r"[A-Za-zÀ-ÿ\u3040-\u9fff\uac00-\ud7af]", fl.text)) >= 4:
+                    alpha_chars = re.findall(r"[A-Za-zÀ-ÿ\u3040-\u9fff\uac00-\ud7af]", fl.text)
+                    # Keep clear phrases (>= 4 alpha chars) OR high-confidence short real words (e.g. "SO...", "NO!", "YES")
+                    if len(alpha_chars) >= 4 or (len(alpha_chars) >= 2 and fl.confidence >= 0.85):
                         all_lines.append(fl)
         if y2 >= img_h:
             break

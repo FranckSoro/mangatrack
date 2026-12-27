@@ -12,6 +12,35 @@ from typing import List, Optional, Tuple
 
 from .style_and_inpaint import TextBubble
 
+try:
+    import wordninja as _wordninja
+except ImportError:
+    _wordninja = None
+
+_SHORT_VALID_WORDS = {
+    "so", "no", "ok", "oh", "ah", "hm", "eh", "hi", "go", "me", "my", "we", "he",
+    "yes", "why", "who", "how", "now", "run", "die", "hey", "huh", "wow", "end",
+    "not", "all", "one", "two", "you", "her", "him", "she", "his", "our", "out",
+    "off", "bye", "sir", "mad", "bad", "god", "man", "boy", "war", "win", "cut",
+    "hit", "get", "let", "see", "say", "ask", "try", "cry", "fly", "bow", "kneel",
+}
+
+
+def _is_known_real_word(word: str) -> bool:
+    """Return True if token is a real English word (never drop real words like SPEAK, VICTORY, SO!)."""
+    if not word or any(ch.isdigit() for ch in word):
+        return False
+    w = re.sub(r"[^A-Za-z]", "", word).lower()
+    if len(w) < 2:
+        return False
+    if w in _SHORT_VALID_WORDS:
+        return True
+    if _wordninja is not None:
+        wordcost = getattr(_wordninja.DEFAULT_LANGUAGE_MODEL, "_wordcost", {})
+        if wordcost.get(w, 99.0) < 13.5:
+            return True
+    return False
+
 CREDIT_BRAND_RE = re.compile(
     r"(asurascans?|asuracomic|reaperscans?|flamescans?|luminousscans?|voidscans?|"
     r"mangadex|webtoons?\.com|discord\.gg|patreon\.com|ko-fi\.com|paypal|"
@@ -127,16 +156,20 @@ def _is_script_mismatch_hallucination(text: str, dominant_lang: str) -> bool:
     return False
 
 
-def _is_garbled_non_word(text: str, avg_conf: float) -> bool:
-    """Catch garbled OCR misreads of jagged hand-drawn screams (e.g. 'MAAAROHL', 'Anmil')."""
+def _is_garbled_non_word(text: str, avg_conf: float, is_speech_bubble: bool = False) -> bool:
+    """Catch garbled OCR misreads of jagged hand-drawn screams (e.g. 'MAAAROHL', 'Anmil') without ever dropping real words."""
     t = re.sub(r"[^A-Za-zÀ-ÿ\s'-]", "", text).strip()
     if not t:
         return True
     words = t.split()
     if len(words) == 1:
         w = words[0]
-        # Single word with low confidence on stylized scream/SFX
-        if avg_conf < 0.78 and len(w) <= 10:
+        # Never drop a recognized real word (e.g. 'SPEAK.', 'VICTORY', 'SO...', 'SILENCE')!
+        if _is_known_real_word(w):
+            return False
+        # Single unknown/gibberish word with low confidence
+        conf_floor = 0.65 if is_speech_bubble else 0.78
+        if avg_conf < conf_floor and len(w) <= 10:
             return True
         # Weird consonant cluster / repeated-letter scream gibberish with moderate confidence
         if avg_conf < 0.88 and re.search(r"([A-Za-z])\1\1", w) and len(w) >= 6:
@@ -200,17 +233,22 @@ def filter_bubbles_for_quality(
         if skip_free_text and b.bubble_kind == "free_text":
             continue
 
-        # Strict quality gate for text outside confirmed speech bubbles (eliminates F1, K, 10, etc.)
-        if b.bubble_kind == "free_text" or b.is_complex_bg:
+        # Strict quality gate for floating text outside confirmed speech bubbles (eliminates F1, K, 10, etc.)
+        # Confirmed speech bubbles (even dark/textured ones!) must NEVER drop real short words like "SO...", "NO!", "YES".
+        is_bubble = (b.bubble_kind == "bubble")
+        if not is_bubble:
             alnum_len = len(re.findall(r"[A-Za-zÀ-ÿ0-9\u3040-\u9fff\uac00-\ud7af]", txt))
-            if alnum_len <= 3:
+            if alnum_len <= 3 and not (_is_known_real_word(txt) and avg_conf >= 0.72):
                 continue
-            if _is_garbled_non_word(txt, avg_conf):
+            if _is_garbled_non_word(txt, avg_conf, is_speech_bubble=False):
                 continue
-
-        # Even inside spiky bubbles, drop garbled single-word scream misreads (like 'MAAAROHL')
-        if _is_garbled_non_word(txt, avg_conf):
-            continue
+        else:
+            # Inside confirmed speech bubbles, only drop 1-char junk or garbled non-words
+            alnum_len = len(re.findall(r"[A-Za-zÀ-ÿ0-9\u3040-\u9fff\uac00-\ud7af]", txt))
+            if alnum_len <= 1 and not re.search(r"[?!]", txt):
+                continue
+            if _is_garbled_non_word(txt, avg_conf, is_speech_bubble=True):
+                continue
 
         b.id = len(kept) + 1
         kept.append(b)
