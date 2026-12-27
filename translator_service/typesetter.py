@@ -76,12 +76,13 @@ def _compute_bubble_interior(
     cleaned_rgb: np.ndarray,
     bubble: TextBubble,
     num_slices: int = 11,
-) -> Optional[Tuple[int, int, List[Tuple[int, int]]]]:
+) -> Optional[Tuple[int, int, List[Tuple[int, int]], bool]]:
     """
-    For clean uniform speech bubbles, measure BOTH the vertical interior height [avail_y1, avail_y2]
-    AND the horizontal interior spans [x_left, x_right] slice-by-slice inside the real bubble contour!
-    This lets slightly longer French translations wrap cleanly onto 4-5 balanced oval lines at
-    comfortable comic font size instead of shrinking into tiny cramped text inside a big empty bubble!
+    For clean uniform speech bubbles AND rectangular/square narration boxes, measure:
+    - Vertical interior height [avail_y1, avail_y2]
+    - Horizontal interior spans [x_left, x_right] slice-by-slice inside the real contour
+    - Whether the container is a rectangular/square narration box (straight vertical walls!)
+      vs an oval/round speech bubble (tapered top & bottom).
     """
     if bubble.is_complex_bg or bubble.bubble_kind != "bubble" or bubble.align != "center":
         return None
@@ -147,8 +148,8 @@ def _compute_bubble_interior(
     if avail_y2 - avail_y1 < bubble.h:
         avail_y1, avail_y2 = bubble.y, bubble.y + bubble.h
 
-    # 2. Measure horizontal interior span [left_x, right_x] at vertical slices across [avail_y1, avail_y2]
-    spans: List[Tuple[int, int]] = []
+    # 2. First pass: measure raw horizontal interior walls [raw_lx, raw_rx] across all vertical slices
+    raw_slices: List[Optional[Tuple[int, int, int]]] = []  # (abs_left, abs_right, row_width)
     for i in range(num_slices):
         frac = (i + 0.5) / num_slices
         yy = int(avail_y1 + frac * (avail_y2 - avail_y1))
@@ -156,37 +157,83 @@ def _compute_bubble_interior(
 
         row = cleaned_rgb[yy, px1:px2].astype(np.float32)
         if row.shape[0] < 10:
-            spans.append((bubble.x + 6, bubble.x + bubble.w - 6))
+            raw_slices.append(None)
             continue
 
         is_bg = np.linalg.norm(row - bg_rgb, axis=1) < 38.0
         rel_cx = max(0, min(row.shape[0] - 1, cx - px1))
 
-        # Walk left & right from bubble center until hitting the dark speech-bubble outline (or chibi/art!)
+        # Walk left & right from center until hitting the dark outline (or artwork border)
         lx = rel_cx
         while lx > 0 and is_bg[lx - 1]:
             lx -= 1
         rx = rel_cx
         while rx < row.shape[0] - 1 and is_bg[rx + 1]:
             rx += 1
+        raw_slices.append((px1 + lx, px1 + rx, row.shape[0]))
 
-        raw_span_w = max(1, rx - lx)
-        safe_margin = max(14, min(32, int(raw_span_w * 0.09)))
-        left_x = px1 + lx + safe_margin
-        right_x = px1 + rx - safe_margin
+    # Detect rectangular / square narration boxes (including connected double-rectangles!) geometrically:
+    # Check straight vertical walls across the middle 65% of slices so an open corner/seam on a
+    # connected double-rectangle does not prevent clean rectangular layout!
+    valid_raw = [s for s in raw_slices if s is not None]
+    is_rectangular = False
+    if len(valid_raw) >= 5:
+        lo_i = max(0, len(valid_raw) // 6)
+        hi_i = min(len(valid_raw), len(valid_raw) - lo_i)
+        core = valid_raw[lo_i:hi_i] if (hi_i - lo_i) >= 3 else valid_raw
+        lefts = np.array([s[0] for s in core], dtype=np.float32)
+        rights = np.array([s[1] for s in core], dtype=np.float32)
+        widths = rights - lefts
+        mid_w = float(np.median(widths))
+        min_w = float(np.min(widths))
+        max_w = float(np.max(widths))
+        # Use IQR (75th-25th percentile) instead of raw std so 1 open seam slice in a double-rectangle doesn't ruin detection!
+        left_iqr = float(np.percentile(lefts, 75) - np.percentile(lefts, 25))
+        right_iqr = float(np.percentile(rights, 75) - np.percentile(rights, 25))
+        # Require at least one real enclosed border (both on single boxes, or 1 real border + 1 partitioned seam on double boxes)
+        hits_left_border = float(np.median(lefts)) > px1 + 2
+        hits_right_border = float(np.median(rights)) < px2 - 3
+        is_enclosed = (hits_left_border and hits_right_border) or (
+            bubble.parent_bubble_box is not None and (hits_left_border or hits_right_border)
+        )
+        if (
+            mid_w >= 80.0
+            and min_w >= max_w * 0.86
+            and left_iqr <= 10.0
+            and right_iqr <= 10.0
+            and is_enclosed
+        ):
+            is_rectangular = True
 
-        # Cap horizontal growth gently so open/borderless bubbles don't sprawl edge-to-edge
-        max_allow_w = max(bubble.w + 24, int(bubble.w * 1.18))
-        if right_x - left_x > max_allow_w:
-            mid_x = (left_x + right_x) // 2
-            left_x = mid_x - max_allow_w // 2
-            right_x = mid_x + max_allow_w // 2
+    # 3. Build final safe horizontal spans using box-appropriate margins & width allowance
+    spans: List[Tuple[int, int]] = []
+    for s in raw_slices:
+        if s is None:
+            spans.append((bubble.x + 6, bubble.x + bubble.w - 6))
+            continue
+        abs_lx, abs_rx, _ = s
+        raw_span_w = max(1, abs_rx - abs_lx)
+        if is_rectangular:
+            # Rectangular narration boxes can cleanly fill ~86% of their real full width!
+            safe_margin = max(12, min(28, int(raw_span_w * 0.07)))
+            left_x = abs_lx + safe_margin
+            right_x = abs_rx - safe_margin
+        else:
+            safe_margin = max(14, min(32, int(raw_span_w * 0.09)))
+            left_x = abs_lx + safe_margin
+            right_x = abs_rx - safe_margin
+            # Cap horizontal growth gently so open/borderless bubbles don't sprawl edge-to-edge
+            max_allow_w = max(bubble.w + 24, int(bubble.w * 1.22))
+            if right_x - left_x > max_allow_w:
+                mid_x = (left_x + right_x) // 2
+                left_x = mid_x - max_allow_w // 2
+                right_x = mid_x + max_allow_w // 2
 
         if right_x - left_x < 28:
             left_x, right_x = bubble.x + 4, bubble.x + bubble.w - 4
         spans.append((left_x, right_x))
 
-    return avail_y1, avail_y2, spans
+    return avail_y1, avail_y2, spans, is_rectangular
 
 
 # Short function words (FR/EN) that should NOT be left dangling alone at the end of a line
@@ -360,15 +407,16 @@ def _fit_bubble_layout(
     avail_y1: int,
     avail_y2: int,
     spans: Optional[List[Tuple[int, int]]],
+    is_rectangular: bool = False,
 ) -> Tuple[ImageFont.FreeTypeFont, List[str], int, int]:
     """
     Binary-search the optimal comic font size anchored to original visual cap-height and
-    the REAL speech bubble interior height/width (prevents tiny cramped text in big bubbles!).
+    the REAL interior height/width (adapts cleanly to both round bubbles and rectangular narration boxes!).
     Returns (font, lines, line_step, start_y).
     """
     avail_h = max(box_h, avail_y2 - avail_y1)
     eff_h = max(16, avail_h - 4)
-    line_spacing_mult = 1.18
+    line_spacing_mult = 1.20 if is_rectangular else 1.18
 
     # Effective target width: use median width of the middle slices (where the bubble is widest)
     if spans:
@@ -376,18 +424,25 @@ def _fit_bubble_layout(
         mid_hi = max(mid_lo + 1, len(spans) - mid_lo)
         mid_widths = [r - l for (l, r) in spans[mid_lo:mid_hi]]
         med_w = max(36, int(np.median(mid_widths)))
-        # For spacious round/square bubbles, gently constrain wrap width (~82% of inner width)
-        # so short phrases form balanced 2-3 line blocks instead of one wide flat ribbon!
-        aspect = med_w / max(1.0, float(avail_h))
-        eff_w = max(36, int(med_w * 0.84)) if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 55) else med_w
+        if is_rectangular:
+            # Rectangular narration boxes look crispest filling ~92% of the padded inner width evenly
+            eff_w = max(36, int(med_w * 0.94))
+        else:
+            # For spacious round bubbles, gently constrain wrap width (~84%) so short phrases form balanced 2-3 line blocks
+            aspect = med_w / max(1.0, float(avail_h))
+            eff_w = max(36, int(med_w * 0.84)) if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 55) else med_w
     else:
         med_w = max(36, box_w - 8)
         eff_w = med_w
 
-    # FreeType cap-height of ComicNeue is ~0.72 * font.size, so 1.22x orig_line_h matches original visual size.
-    # For spacious round speech bubbles, ensure text never looks microscopic relative to bubble size!
-    bubble_comfort_cap = int(min(avail_h, med_w) * 0.145) if (oval_shape and min(avail_h, med_w) >= 130) else 0
-    max_font = int(min(68, max(20, orig_line_h * 1.24, bubble_comfort_cap)))
+    # FreeType cap-height of ComicNeue is ~0.72 * font.size, so ~1.24x orig_line_h matches original visual size.
+    # For spacious rectangular narration boxes & big round bubbles, scale up comfortably so text never looks tiny!
+    if is_rectangular and min(avail_h, med_w) >= 110:
+        rect_comfort_cap = int(min(avail_h, med_w) * 0.175)
+        max_font = int(min(68, max(22, orig_line_h * 1.48, rect_comfort_cap)))
+    else:
+        bubble_comfort_cap = int(min(avail_h, med_w) * 0.15) if (oval_shape and min(avail_h, med_w) >= 130) else 0
+        max_font = int(min(68, max(20, orig_line_h * 1.26, bubble_comfort_cap)))
     min_font = 13
 
     best_font = _load_font(font_path, min_font)
@@ -461,10 +516,10 @@ def render_translated_bubbles_onto_image(
         font_path = _pick_font_path(bubble)
         interior = _compute_bubble_interior(cleaned_rgb, bubble)
         if interior is not None:
-            avail_y1, avail_y2, spans = interior
-            oval_shape = True
+            avail_y1, avail_y2, spans, is_rectangular = interior
+            oval_shape = not is_rectangular
         else:
-            avail_y1, avail_y2, spans = bubble.y, bubble.y + bubble.h, None
+            avail_y1, avail_y2, spans, is_rectangular = bubble.y, bubble.y + bubble.h, None, False
             oval_shape = False
 
         font, lines, line_step, start_y = _fit_bubble_layout(
@@ -478,6 +533,7 @@ def render_translated_bubbles_onto_image(
             avail_y1=avail_y1,
             avail_y2=avail_y2,
             spans=spans,
+            is_rectangular=is_rectangular,
         )
         if not lines:
             continue
