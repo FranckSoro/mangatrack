@@ -283,6 +283,16 @@ def detect_ocr_lines_in_regions(
         if cx2 <= cx1 + 8 or cy2 <= cy1 + 8:
             continue
 
+        crop_w = cx2 - cx1
+        crop_h = cy2 - cy1
+        # RapidOCR upscales a crop until its SHORT side reaches ~960px: a thin edge sliver such as
+        # 41x1787 px becomes a ~20,000px image (2.7 GB RAM -> container SIGKILL 137). Such slivers are
+        # false detections on artwork borders, never real dialogue, so we drop them for good.
+        if reg.kind == "text_free" and (crop_w < 70 or crop_h > crop_w * 6):
+            continue
+        if min(crop_w, crop_h) < 28:
+            continue
+
         crop = img_rgb[cy1:cy2, cx1:cx2]
         # Add a clean constant-color border (never BORDER_REPLICATE, which smears edge letters into stripes!)
         border = 24 if reg.kind == "text_bubble" else 16
@@ -290,6 +300,26 @@ def detect_ocr_lines_in_regions(
             edge_px = np.concatenate([crop[0, :], crop[-1, :], crop[:, 0], crop[:, -1]], axis=0)
             fill_val = tuple(int(v) for v in np.median(edge_px, axis=0))
             crop = cv2.copyMakeBorder(crop, border, border, border, border, cv2.BORDER_CONSTANT, value=fill_val)
+
+        # Hard safety net: even a legitimate but extremely elongated crop must never be upscaled
+        # into a gigantic canvas. Pad the narrow side with the border color so aspect ratio <= 5.
+        ch_, cw_ = crop.shape[:2]
+        if max(ch_, cw_) > 5 * min(ch_, cw_):
+            edge_px2 = np.concatenate([crop[0, :], crop[-1, :], crop[:, 0], crop[:, -1]], axis=0)
+            fill2 = tuple(int(v) for v in np.median(edge_px2, axis=0))
+            if ch_ > cw_:
+                need = (ch_ // 5) - cw_
+                left = need // 2
+                crop = cv2.copyMakeBorder(crop, 0, 0, left, need - left, cv2.BORDER_CONSTANT, value=fill2)
+                pad_left = left
+            else:
+                need = (cw_ // 5) - ch_
+                top = need // 2
+                crop = cv2.copyMakeBorder(crop, top, need - top, 0, 0, cv2.BORDER_CONSTANT, value=fill2)
+                pad_left = 0
+            extra_off_x, extra_off_y = (pad_left, 0) if ch_ > cw_ else (0, top)
+        else:
+            extra_off_x, extra_off_y = 0, 0
 
         result = engine(crop)
         if result is None:
@@ -316,7 +346,10 @@ def detect_ocr_lines_in_regions(
             if conf < local_min_conf or _is_likely_noise(text, conf):
                 continue
 
-            pts_global = [[float(p[0]) - border + cx1, float(p[1]) - border + cy1] for p in box]
+            pts_global = [
+                [float(p[0]) - border - extra_off_x + cx1, float(p[1]) - border - extra_off_y + cy1]
+                for p in box
+            ]
             xs = [p[0] for p in pts_global]
             ys = [p[1] for p in pts_global]
             x1 = max(0, int(math.floor(min(xs))))
