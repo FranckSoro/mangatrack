@@ -240,11 +240,11 @@ def detect_comic_regions(img_rgb: np.ndarray, score_thresh: float = 0.42) -> Opt
         return None
 
     img_h, img_w = img_rgb.shape[:2]
-    if img_h <= 2000:
+    if img_h <= 2600:
         return _nms_regions(_detect_tile(session, img_rgb, 0, img_w, img_h, score_thresh))
 
-    tile_h = 1800
-    overlap = 300
+    tile_h = 2400
+    overlap = 320
     step = tile_h - overlap
     all_regions: List[ComicRegion] = []
 

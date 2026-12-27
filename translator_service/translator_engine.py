@@ -778,17 +778,25 @@ def translate_chapter_bubbles(
     chapter_title: Optional[str] = None,
     series_synopsis: Optional[str] = None,
     series_genres: Optional[str] = None,
+    previous_context: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[str, List[str], str]:
     """
-    Translate ALL bubbles of an entire chapter in ONE contextual LLM request (Option A)
-    with automatic zero-downtime fallback to free Google Translate whenever Groq quota is exhausted.
+    Translate a chapter (or 5-page scene batch) in ONE contextual LLM request
+    with sliding cross-batch memory (previous_context) and automatic zero-downtime
+    fallback to free Google Translate whenever Groq quota is exhausted.
     For ultra-long chapters (> 130 bubbles), splits cleanly into chunks of 115 bubbles with sliding continuity.
     Returns (detected_source_lang, translated_texts, engine_used).
     """
     if not raw_texts:
         return (source_lang if source_lang != "auto" else "en"), [], "passthrough"
 
-    detected_lang = detect_page_language(raw_texts, hint=source_lang)
+    sess = chapter_context.get_session(chapter_session_id)
+    session_lang = sess.get("detected_lang") if sess else None
+    detected_lang = detect_page_language(raw_texts, hint=source_lang, session_lang=session_lang)
+    if sess is not None and detected_lang and detected_lang != "auto":
+        if not sess.get("detected_lang") or sum(len(t) for t in raw_texts) >= 25:
+            sess["detected_lang"] = detected_lang
+
     shouting_flags = [("!" in t and len(t) <= 32) for t in raw_texts]
     normalized = [normalize_manga_text(t, detected_lang) for t in raw_texts]
 
@@ -802,13 +810,21 @@ def translate_chapter_bubbles(
     backend = os.getenv("TRANSLATOR_BACKEND", "auto").lower().strip()
     groq_enabled = backend in ("auto", "groq", "free_google") and bool((os.getenv("GROQ_API_KEY") or "").strip())
 
-    # Up to 130 bubbles -> strictly 1 single Groq request for the whole chapter!
+    # Up to 130 bubbles -> strictly 1 single Groq request for the whole batch/chapter!
     # Above 130 bubbles -> chunk at 115 so JSON output stays safely inside max_completion_tokens.
     max_chunk = 130 if len(normalized) <= 130 else 115
     translated_all: List[str] = []
     used_groq_any = False
     used_google_any = False
     rolling_history: List[Tuple[str, str]] = []
+    if previous_context:
+        for pair in previous_context[-12:]:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                s_ctx, t_ctx = str(pair[0]).strip(), str(pair[1]).strip()
+                if s_ctx and t_ctx:
+                    rolling_history.append((s_ctx, t_ctx))
+    elif sess and sess.get("history"):
+        rolling_history = list(sess["history"][-10:])
 
     for start in range(0, len(normalized), max_chunk):
         chunk = normalized[start : start + max_chunk]

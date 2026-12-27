@@ -436,6 +436,7 @@ def api_translate_chapter(request):
             'chapter_session_id': payload.get('chapter_session_id'),
             'series_synopsis': payload.get('series_synopsis'),
             'series_genres': payload.get('series_genres'),
+            'previous_context': payload.get('previous_context'),
         },
         timeout_msg='Délai dépassé lors de la traduction du chapitre.',
     )

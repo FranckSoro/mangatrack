@@ -183,6 +183,7 @@ class TranslateChapterRequest(BaseModel):
     chapter_session_id: Optional[str] = None
     series_synopsis: Optional[str] = None
     series_genres: Optional[str] = None
+    previous_context: Optional[List[List[str]]] = None
 
 
 class RenderPageRequest(BaseModel):
@@ -676,6 +677,7 @@ async def api_translate_chapter(req: TranslateChapterRequest):
             req.chapter_title,
             req.series_synopsis,
             req.series_genres,
+            req.previous_context,
         )
         return {
             "detected_lang": detected_lang,
