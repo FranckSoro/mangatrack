@@ -332,9 +332,47 @@ def normalize_manga_text(text: str, source_lang: str) -> str:
     return cleaned
 
 
+_UNICODE_COMIC_REPLACEMENTS = str.maketrans({
+    "\u202f": "\u00a0",  # Narrow NBSP -> standard NBSP (supported by ComicNeue TTF)
+    "\u2011": "-",       # Non-breaking hyphen -> ASCII hyphen
+    "\u2013": "-",       # En dash -> hyphen
+    "\u2014": "-",       # Em dash -> hyphen
+    "\u2018": "'",       # Left single curly quote
+    "\u2019": "'",       # Right single curly quote
+    "\u201c": '"',       # Left double curly quote
+    "\u201d": '"',       # Right double curly quote
+    "\u00ab": '"',       # French guillemet «
+    "\u00bb": '"',       # French guillemet »
+    "\u2026": "...",     # Ellipsis … -> three dots
+    "\u1d49": "e",       # Superscript ᵉ (5ᵉ -> 5e, missing in ComicNeue TTF!)
+    "\u02b3": "r",       # Superscript ʳ (1ᵉʳ -> 1er)
+    "\u02e2": "s",       # Superscript ˢ
+    "\u1d57": "t",       # Superscript ᵗ
+    "\u1d48": "d",       # Superscript ᵈ
+    "\u207f": "n",       # Superscript ⁿ
+    "\u00aa": "a",       # Feminine ordinal ª
+    "\u00ba": "o",       # Masculine ordinal º
+    "\u00b9": "1",       # Superscript ¹
+    "\u00b2": "2",       # Superscript ²
+    "\u00b3": "3",       # Superscript ³
+    "\u2070": "0",
+    "\u2074": "4",
+    "\u2075": "5",
+    "\u2076": "6",
+    "\u2077": "7",
+    "\u2078": "8",
+    "\u2079": "9",
+})
+
+
+def _sanitize_comic_typography(text: str) -> str:
+    """Replace Unicode superscripts/punctuation missing in comic TTF fonts so tofu boxes (☒) never render."""
+    return str(text).translate(_UNICODE_COMIC_REPLACEMENTS)
+
+
 def postprocess_translation(text: str, target_lang: str, original_was_shouting: bool) -> str:
     """Clean typography & fix frequent literal manga/manhwa mistranslations in French."""
-    t = re.sub(r"\s+", " ", (text or "")).strip()
+    t = _sanitize_comic_typography(re.sub(r"\s+", " ", (text or "")).strip())
     if not t:
         return t
 
@@ -562,13 +600,7 @@ _GROQ_COOLDOWN_UNTIL: Dict[str, float] = {}
 
 
 def _clean_llm_string(val: str) -> str:
-    return (
-        str(val)
-        .replace("\u202f", "\u00a0")  # Narrow NBSP -> standard NBSP (supported by ComicNeue TTF!)
-        .replace("\u2011", "-")       # Non-breaking hyphen -> ASCII hyphen
-        .replace("\u2019", "'")       # Curly apostrophe -> clean comic apostrophe
-        .strip()
-    )
+    return _sanitize_comic_typography(val).strip()
 
 
 def _parse_groq_translations(

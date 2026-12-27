@@ -413,6 +413,36 @@ def detect_ocr_lines_in_regions(
             break
         y += band_h - 200
 
+    # Strip-seam safety pass: webtoon sites often slice a speech bubble right across the top (y=0)
+    # or bottom (y=img_h) boundary between two consecutive images (leaving a half-bubble like "YOU'LL BE."
+    # that RT-DETR misses because half the outline is on the previous image!). Scan thin 320px seam bands
+    # whenever RT-DETR found no region there (<0.15s per band).
+    seam_h = min(320, img_h)
+    seam_bands = [(0, seam_h)]
+    if img_h > seam_h + 100:
+        seam_bands.append((max(0, img_h - seam_h), img_h))
+    for sy1, sy2 in seam_bands:
+        seam_has_region = any(r.y2 > sy1 + 20 and r.y1 < sy2 - 20 for r in targets)
+        if seam_has_region:
+            continue
+        seam_tile = img_rgb[sy1:sy2, :]
+        seam_sample = seam_tile[::6, ::6]
+        if float(np.std(seam_sample)) > 12.0:
+            seam_lines = _run_ocr_on_tile(
+                engine,
+                seam_tile,
+                y_offset=sy1,
+                full_w=img_w,
+                full_h=img_h,
+                has_top_cut=False,
+                has_bottom_cut=False,
+                min_confidence=0.72,
+            )
+            for fl in seam_lines:
+                alpha_chars = re.findall(r"[A-Za-zÀ-ÿ\u3040-\u9fff\uac00-\ud7af]", fl.text)
+                if len(alpha_chars) >= 3:
+                    all_lines.append(fl)
+
     return _deduplicate_lines(all_lines)
 
 

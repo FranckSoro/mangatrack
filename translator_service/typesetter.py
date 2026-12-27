@@ -60,6 +60,48 @@ def _pick_font_path(bubble: TextBubble) -> Path:
     return FONTS_DIR / "ComicNeue-Regular.ttf"
 
 
+_TYPESET_CHAR_MAP = str.maketrans({
+    "\u202f": "\u00a0",
+    "\u2011": "-",
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u00ab": '"',
+    "\u00bb": '"',
+    "\u2026": "...",
+    "\u1d49": "e",
+    "\u02b3": "r",
+    "\u02e2": "s",
+    "\u1d57": "t",
+    "\u1d48": "d",
+    "\u207f": "n",
+    "\u00aa": "a",
+    "\u00ba": "o",
+    "\u00b9": "1",
+    "\u00b2": "2",
+    "\u00b3": "3",
+    "\u2070": "0",
+    "\u2074": "4",
+    "\u2075": "5",
+    "\u2076": "6",
+    "\u2077": "7",
+    "\u2078": "8",
+    "\u2079": "9",
+})
+
+
+def _sanitize_text_for_font(text: str, font_path: Path) -> str:
+    """Guarantee zero missing-glyph tofu boxes (☒) when rendering with bundled comic TTF fonts."""
+    cleaned = str(text).translate(_TYPESET_CHAR_MAP)
+    # Also expand French ligatures if a display font (e.g. Bangers) lacks œ/Œ
+    if "Bangers" in font_path.name:
+        cleaned = cleaned.replace("Œ", "OE").replace("œ", "oe")
+    return cleaned
+
+
 def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
     try:
         return ImageFont.truetype(str(path), size=max(10, int(size)))
@@ -206,6 +248,17 @@ def _compute_bubble_interior(
             is_rectangular = True
 
     # 3. Build final safe horizontal spans using box-appropriate margins & width allowance
+    # Check whether this bubble has REAL enclosed left & right borders (round, oval, cloud, or rectangular)
+    # vs open borderless floating text on a white gutter!
+    is_enclosed_bubble = False
+    if valid_raw:
+        all_lefts = np.array([s[0] for s in valid_raw], dtype=np.float32)
+        all_rights = np.array([s[1] for s in valid_raw], dtype=np.float32)
+        is_enclosed_bubble = bool(
+            (float(np.median(all_lefts)) > px1 + 2)
+            and (float(np.median(all_rights)) < px2 - 3)
+        )
+
     spans: List[Tuple[int, int]] = []
     for s in raw_slices:
         if s is None:
@@ -218,12 +271,18 @@ def _compute_bubble_interior(
             safe_margin = max(12, min(28, int(raw_span_w * 0.07)))
             left_x = abs_lx + safe_margin
             right_x = abs_rx - safe_margin
+        elif is_enclosed_bubble:
+            # Closed round/oval/cloud speech bubbles have real black borders: use the TRUE interior width
+            # (never artificially cramp French text to 1.22x a narrow English word box!)
+            safe_margin = max(14, min(30, int(raw_span_w * 0.085)))
+            left_x = abs_lx + safe_margin
+            right_x = abs_rx - safe_margin
         else:
             safe_margin = max(14, min(32, int(raw_span_w * 0.09)))
             left_x = abs_lx + safe_margin
             right_x = abs_rx - safe_margin
-            # Cap horizontal growth gently so open/borderless bubbles don't sprawl edge-to-edge
-            max_allow_w = max(bubble.w + 24, int(bubble.w * 1.22))
+            # Cap horizontal growth ONLY on open/borderless bubbles so they don't sprawl edge-to-edge
+            max_allow_w = max(bubble.w + 24, int(bubble.w * 1.24))
             if right_x - left_x > max_allow_w:
                 mid_x = (left_x + right_x) // 2
                 left_x = mid_x - max_allow_w // 2
@@ -425,24 +484,25 @@ def _fit_bubble_layout(
         mid_widths = [r - l for (l, r) in spans[mid_lo:mid_hi]]
         med_w = max(36, int(np.median(mid_widths)))
         if is_rectangular:
-            # Rectangular narration boxes look crispest filling ~92% of the padded inner width evenly
+            # Rectangular narration boxes look crispest filling ~94% of the padded inner width evenly
             eff_w = max(36, int(med_w * 0.94))
         else:
-            # For spacious round bubbles, gently constrain wrap width (~84%) so short phrases form balanced 2-3 line blocks
+            # For spacious round bubbles, use ~90% of inner width (or 86% for very short phrases)
             aspect = med_w / max(1.0, float(avail_h))
-            eff_w = max(36, int(med_w * 0.84)) if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 55) else med_w
+            eff_w = max(36, int(med_w * 0.86)) if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 45) else max(36, int(med_w * 0.92))
     else:
         med_w = max(36, box_w - 8)
         eff_w = med_w
 
-    # FreeType cap-height of ComicNeue is ~0.72 * font.size, so ~1.24x orig_line_h matches original visual size.
-    # For spacious rectangular narration boxes & big round bubbles, scale up comfortably so text never looks tiny!
+    # FreeType cap-height of ComicNeue is ~0.72 * font.size.
+    # For spacious enclosed round bubbles & rectangular narration boxes, scale up comfortably so ALL bubbles
+    # fill consistently (never tiny text with huge empty white margins!).
     if is_rectangular and min(avail_h, med_w) >= 110:
         rect_comfort_cap = int(min(avail_h, med_w) * 0.175)
         max_font = int(min(68, max(22, orig_line_h * 1.48, rect_comfort_cap)))
     else:
-        bubble_comfort_cap = int(min(avail_h, med_w) * 0.15) if (oval_shape and min(avail_h, med_w) >= 130) else 0
-        max_font = int(min(68, max(20, orig_line_h * 1.26, bubble_comfort_cap)))
+        bubble_comfort_cap = int(min(avail_h, med_w) * 0.175) if (oval_shape and min(avail_h, med_w) >= 120) else 0
+        max_font = int(min(68, max(22, orig_line_h * 1.38, bubble_comfort_cap)))
     min_font = 13
 
     best_font = _load_font(font_path, min_font)
@@ -512,8 +572,9 @@ def render_translated_bubbles_onto_image(
         if not raw_tr:
             continue
 
-        display_text = raw_tr.upper() if bubble.is_uppercase else raw_tr
         font_path = _pick_font_path(bubble)
+        clean_tr = _sanitize_text_for_font(raw_tr, font_path)
+        display_text = clean_tr.upper() if bubble.is_uppercase else clean_tr
         interior = _compute_bubble_interior(cleaned_rgb, bubble)
         if interior is not None:
             avail_y1, avail_y2, spans, is_rectangular = interior

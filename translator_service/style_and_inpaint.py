@@ -425,11 +425,22 @@ def group_lines_into_bubbles(
                 filtered_lines.append(line)
                 filtered_reg_ids.append(best_idx)
                 filtered_reg_kinds.append(best_kind)
-            elif line.confidence >= 0.78 and len(line.text.strip()) >= 5:
-                # High-confidence narration/text missed by RT-DETR (e.g. dramatic white text on pitch-black panel)
+            elif (line.confidence >= 0.78 and len(line.text.strip()) >= 5) or (
+                line.confidence >= 0.72
+                and len(line.text.strip()) >= 3
+                and (line.y < 280 or (line.y + line.h) > img_rgb.shape[0] - 280)
+            ):
+                # High-confidence text missed by RT-DETR (dark narration panel OR half-cut speech bubble on a strip seam)
+                # Detect if it sits inside a bright white bubble interior vs complex artwork!
+                sy1 = max(0, line.y - 8)
+                sy2 = min(img_rgb.shape[0], line.y + line.h + 8)
+                sx1 = max(0, line.x - 8)
+                sx2 = min(img_rgb.shape[1], line.x + line.w + 8)
+                patch = img_rgb[sy1:sy2, sx1:sx2]
+                is_white_interior = bool(patch.size > 0 and float(np.mean(np.min(patch, axis=2) > 220)) >= 0.50)
                 filtered_lines.append(line)
                 filtered_reg_ids.append(None)
-                filtered_reg_kinds.append("free_text")
+                filtered_reg_kinds.append("bubble" if is_white_interior else "free_text")
 
         lines = filtered_lines
         line_region_id = filtered_reg_ids
