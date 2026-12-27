@@ -1,3 +1,13 @@
+---
+title: MangaTrack Translator Worker
+emoji: 🎌
+colorFrom: red
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # MangaTrack Translator Service (Open-Source, 0 € d'API)
 
 Microservice Python FastAPI indépendant qui :

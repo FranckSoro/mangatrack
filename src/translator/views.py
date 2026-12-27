@@ -152,7 +152,8 @@ def translator_reader(request, history_id):
     # Liste des planches récemment extraites (évite un double appel /api/extract après redirection)
     cached_extract = cache.get(f"mt_extract:{chapter.id}")
     skip_free = request.GET.get('skip_free', '0') == '1'
-    default_conc = 2 if os.getenv('VERCEL') else 4
+    public_worker = getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/')
+    default_conc = 3 if public_worker else (2 if os.getenv('VERCEL') else 4)
     try:
         reader_concurrency = max(1, min(6, int(os.getenv('READER_CONCURRENCY', default_conc))))
     except ValueError:
@@ -220,7 +221,7 @@ def api_extract_chapter(request):
         return JsonResponse({'error': 'Veuillez coller le lien d’un chapitre.'}, status=400)
 
     try:
-        with httpx.Client(timeout=30.0) as client:
+        with httpx.Client(timeout=45.0) as client:
             resp = client.post(_worker_url('/api/extract'), json={'url': url})
     except httpx.ConnectError:
         return JsonResponse(

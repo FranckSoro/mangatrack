@@ -3,29 +3,10 @@
   "services": {
     "web": {
       "root": "src",
-      "framework": "django",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "translator",
-          "format": "url",
-          "env": "TRANSLATOR_SERVICE_URL"
-        }
-      ]
-    },
-    "translator": {
-      "runtime": "container",
-      "root": "translator_service",
-      "entrypoint": "Dockerfile.vercel"
+      "framework": "django"
     }
   },
   "rewrites": [
-    {
-      "source": "/worker/health",
-      "destination": {
-        "service": "translator"
-      }
-    },
     {
       "source": "/(.*)",
       "destination": {

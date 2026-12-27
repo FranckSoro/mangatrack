@@ -439,7 +439,9 @@
     const CSRF_TOKEN = "{{ csrf_token }}";
     const TRANSLATOR_PUBLIC_URL = "{{ translator_public_url|escapejs }}";
     const URLS = {
-        health: "{% url 'translator:api_health' %}",
+        health: TRANSLATOR_PUBLIC_URL
+            ? `${TRANSLATOR_PUBLIC_URL}/health`
+            : "{% url 'translator:api_health' %}",
         extract: "{% url 'translator:api_extract' %}",
         translatePage: TRANSLATOR_PUBLIC_URL
             ? `${TRANSLATOR_PUBLIC_URL}/api/translate-page`
