@@ -107,12 +107,18 @@ def _compute_bubble_interior(
     if px2 <= px1 + 20 or py2 <= py1 + 20:
         return None
 
+    t_cx = max(px1, min(px2 - 1, bubble.x + bubble.w // 2))
+    t_cy = max(py1, min(py2 - 1, bubble.y + bubble.h // 2))
     if bubble.parent_bubble_box is not None:
-        cx = max(px1, min(px2 - 1, (px1 + px2) // 2))
-        cy = max(py1, min(py2 - 1, (py1 + py2) // 2))
+        p_cx = max(px1, min(px2 - 1, (px1 + px2) // 2))
+        p_cy = max(py1, min(py2 - 1, (py1 + py2) // 2))
+        # If the bubble box midpoint sits far horizontally from the original text center (e.g. a curved/lobe
+        # speech bubble), stay anchored on the original text's X so text stays centered in its own lobe!
+        cx = t_cx if abs(p_cx - t_cx) > max(45, int(bubble.w * 0.45)) else p_cx
+        cy = t_cy if abs(p_cy - t_cy) > max(70, int(bubble.h * 0.85)) else p_cy
     else:
-        cx = max(px1, min(px2 - 1, bubble.x + bubble.w // 2))
-        cy = max(py1, min(py2 - 1, bubble.y + bubble.h // 2))
+        cx = t_cx
+        cy = t_cy
 
     # 1. Measure real vertical interior of the speech bubble by walking up & down from (cx, cy)
     col = cleaned_rgb[py1:py2, cx].astype(np.float32)

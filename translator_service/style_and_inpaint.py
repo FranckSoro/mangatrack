@@ -467,18 +467,51 @@ def group_lines_into_bubbles(
 
     for i in range(n):
         for j in range(i + 1, n):
-            # 1) If RT-DETR confirmed both lines sit inside the EXACT SAME speech bubble (same text_bubble
-            #    or same enclosing outer bubble), ALWAYS group them together even if one word is emphasized larger!
+            ri = ordered_regs[line_region_id[i]] if (comic_regions is not None and line_region_id[i] is not None) else None
+            rj = ordered_regs[line_region_id[j]] if (comic_regions is not None and line_region_id[j] is not None) else None
+
+            # 0) Connected figure-8 / double speech bubbles:
+            # If RT-DETR detected TWO distinct `text_bubble` boxes that do NOT strongly overlap,
+            # NEVER merge them into one giant blob even if they sit inside the same outer figure-8 `bubble`!
             if (
-                line_region_id[i] is not None
+                ri is not None
+                and rj is not None
+                and ri.kind == "text_bubble"
+                and rj.kind == "text_bubble"
+                and line_region_id[i] != line_region_id[j]
+            ):
+                ix1 = max(ri.x1, rj.x1)
+                iy1 = max(ri.y1, rj.y1)
+                ix2 = min(ri.x2, rj.x2)
+                iy2 = min(ri.y2, rj.y2)
+                inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+                min_a = max(1, min(ri.w * ri.h, rj.w * rj.h))
+                if (inter / min_a) < 0.45:
+                    continue
+
+            # 1) Same tight RT-DETR text_bubble -> always group together (even with emphasized font size)
+            if (
+                ri is not None
+                and ri.kind == "text_bubble"
                 and line_region_id[i] == line_region_id[j]
-                and line_region_kind[i] == "bubble"
             ):
                 union(i, j)
                 continue
+
+            # 1b) Same enclosing outer `bubble` -> merge ONLY if lines belong to the same stacked text column
+            # (preserves emphasized words like "MANA." inside 1 bubble, while keeping separate lobes of a figure-8 bubble apart!)
             if outer_bubble_id[i] is not None and outer_bubble_id[i] == outer_bubble_id[j]:
-                union(i, j)
-                continue
+                a, b = lines[i], lines[j]
+                top_l, bot_l = (a, b) if a.y <= b.y else (b, a)
+                v_gap = bot_l.y - (top_l.y + top_l.h)
+                max_h = max(a.h, b.h, 12)
+                cx_a = a.x + a.w / 2.0
+                cx_b = b.x + b.w / 2.0
+                horiz_ov = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
+                same_column = (horiz_ov > 0) or (abs(cx_a - cx_b) <= max(a.w, b.w) * 0.55)
+                if v_gap <= max_h * 2.1 and same_column:
+                    union(i, j)
+                    continue
 
             # 2) Outside a single confirmed bubble, never merge lines with dramatically different heights (title vs subtitle!)
             h_ratio = max(lines[i].h, lines[j].h) / max(1.0, min(lines[i].h, lines[j].h))
@@ -488,15 +521,12 @@ def group_lines_into_bubbles(
             # 3) Never merge across two genuinely distinct (non-overlapping) speech bubbles.
             # Note: a `text_bubble` and its own enclosing `bubble` overlap strongly and belong to the SAME bubble!
             if (
-                comic_regions is not None
-                and line_region_id[i] is not None
-                and line_region_id[j] is not None
+                ri is not None
+                and rj is not None
                 and line_region_id[i] != line_region_id[j]
                 and line_region_kind[i] == "bubble"
                 and line_region_kind[j] == "bubble"
             ):
-                ri = ordered_regs[line_region_id[i]]
-                rj = ordered_regs[line_region_id[j]]
                 regs_overlap = (min(ri.x2, rj.x2) > max(ri.x1, rj.x1)) and (min(ri.y2, rj.y2) > max(ri.y1, rj.y1))
                 if not regs_overlap:
                     continue
@@ -695,6 +725,50 @@ def group_lines_into_bubbles(
                 lines=grp,
             )
         )
+
+    # Partition shared figure-8 `parent_bubble_box` so each lobe of a connected double-bubble
+    # centers and wraps cleanly inside ITS OWN circle instead of colliding at the shared neck!
+    by_parent: dict[Tuple[int, int, int, int], List[TextBubble]] = {}
+    for b in bubbles:
+        if b.parent_bubble_box is not None:
+            by_parent.setdefault(b.parent_bubble_box, []).append(b)
+    for shared_box, sibs in by_parent.items():
+        if len(sibs) < 2:
+            continue
+        px1, py1, px2, py2 = shared_box
+        for b in sibs:
+            lx1, ly1, lx2, ly2 = px1, py1, px2, py2
+            bcx = b.x + b.w / 2.0
+            bcy = b.y + b.h / 2.0
+            for other in sibs:
+                if other is b:
+                    continue
+                ocx = other.x + other.w / 2.0
+                ocy = other.y + other.h / 2.0
+                dy = ocy - bcy
+                dx = ocx - bcx
+                if abs(dy) >= abs(dx) * 0.6:
+                    # Vertically separated lobes (classic snowman / diagonal figure-8 double bubble)
+                    if dy > 0:
+                        mid_y = (b.y + b.h + other.y) // 2
+                        ly2 = min(ly2, max(b.y + b.h + 18, mid_y + 10))
+                    else:
+                        mid_y = (other.y + other.h + b.y) // 2
+                        ly1 = max(ly1, min(b.y - 18, mid_y - 10))
+                if abs(dx) >= abs(dy) * 0.6:
+                    # Horizontally offset lobes (also trims diagonal snowman width so text stays in its own circle!)
+                    if dx > 0:
+                        mid_x = (b.x + b.w + other.x) // 2
+                        lx2 = min(lx2, max(b.x + b.w + 36, mid_x + 24))
+                    else:
+                        mid_x = (other.x + other.w + b.x) // 2
+                        lx1 = max(lx1, min(b.x - 36, mid_x - 24))
+            b.parent_bubble_box = (
+                min(lx1, b.x - 8),
+                min(ly1, b.y - 8),
+                max(lx2, b.x + b.w + 8),
+                max(ly2, b.y + b.h + 8),
+            )
 
     # Final safety guard: never allow two rendered TextBubbles to stack/overlap on top of each other!
     if len(bubbles) > 1:

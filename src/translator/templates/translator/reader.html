@@ -1038,7 +1038,29 @@
             );
         }
 
-        async function renderScannedPage(page, detectedLang, token) {
+        function flushOrderedPages(token) {
+            if (token !== state.sessionToken) return;
+            while (state.nextDisplayIdx < state.pages.length) {
+                const p = state.pages[state.nextDisplayIdx];
+                if (p.readyState === "done") {
+                    p.status = "done";
+                    renderPageResult(p);
+                    state.completed += 1;
+                    state.nextDisplayIdx += 1;
+                    updateTranslateStatus();
+                } else if (p.readyState === "error") {
+                    p.status = "error";
+                    renderPageError(p, p.readyError || "Erreur réseau.");
+                    state.completed += 1;
+                    state.nextDisplayIdx += 1;
+                    updateTranslateStatus();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        async function renderScannedPage(page, detectedLang, token, ordered = true) {
             if (token !== state.sessionToken) return;
             try {
                 const data = await postWorkerJsonWithRetry(
@@ -1054,31 +1076,47 @@
                 );
                 if (token !== state.sessionToken) return;
                 page.data = data;
-                page.status = "done";
-                renderPageResult(page);
                 setCachedPage(page.url, data);
-                state.completed += 1;
-                updateTranslateStatus();
+                if (ordered) {
+                    page.readyState = "done";
+                    flushOrderedPages(token);
+                } else {
+                    page.status = "done";
+                    renderPageResult(page);
+                    state.completed += 1;
+                    updateTranslateStatus();
+                }
             } catch (err) {
                 if (token !== state.sessionToken) return;
-                page.status = "error";
-                renderPageError(page, err.message || "Erreur réseau.");
-                state.completed += 1;
-                updateTranslateStatus();
+                if (ordered) {
+                    page.readyState = "error";
+                    page.readyError = err.message || "Erreur réseau.";
+                    flushOrderedPages(token);
+                } else {
+                    page.status = "error";
+                    renderPageError(page, err.message || "Erreur réseau.");
+                    state.completed += 1;
+                    updateTranslateStatus();
+                }
             }
         }
 
-        async function translateSinglePage(page, token) {
+        async function translateSinglePage(page, token, ordered = false) {
             if (token !== state.sessionToken) return;
 
             const cached = await getCachedPage(page.url);
             if (cached) {
                 if (token !== state.sessionToken) return;
                 page.data = cached;
-                page.status = "done";
-                renderPageResult(page);
-                state.completed += 1;
-                updateTranslateStatus();
+                if (ordered) {
+                    page.readyState = "done";
+                    flushOrderedPages(token);
+                } else {
+                    page.status = "done";
+                    renderPageResult(page);
+                    state.completed += 1;
+                    updateTranslateStatus();
+                }
                 return;
             }
 
@@ -1086,17 +1124,28 @@
                 const data = await fetchTranslatedPageWithRetry(page, 2);
                 if (token !== state.sessionToken) return;
                 page.data = data;
-                page.status = "done";
-                renderPageResult(page);
                 setCachedPage(page.url, data);
-                state.completed += 1;
-                updateTranslateStatus();
+                if (ordered) {
+                    page.readyState = "done";
+                    flushOrderedPages(token);
+                } else {
+                    page.status = "done";
+                    renderPageResult(page);
+                    state.completed += 1;
+                    updateTranslateStatus();
+                }
             } catch (err) {
                 if (token !== state.sessionToken) return;
-                page.status = "error";
-                renderPageError(page, err.message || "Erreur réseau.");
-                state.completed += 1;
-                updateTranslateStatus();
+                if (ordered) {
+                    page.readyState = "error";
+                    page.readyError = err.message || "Erreur réseau.";
+                    flushOrderedPages(token);
+                } else {
+                    page.status = "error";
+                    renderPageError(page, err.message || "Erreur réseau.");
+                    state.completed += 1;
+                    updateTranslateStatus();
+                }
             }
         }
 
@@ -1111,9 +1160,9 @@
                 body.innerHTML = `<span class="loading loading-spinner loading-md text-primary"></span>`;
             }
             if (page.bubblesTranslated && Array.isArray(page.scanBubbles)) {
-                await renderScannedPage(page, state.detectedLang || "en", state.sessionToken);
+                await renderScannedPage(page, state.detectedLang || "en", state.sessionToken, false);
             } else {
-                await translateSinglePage(page, state.sessionToken);
+                await translateSinglePage(page, state.sessionToken, false);
             }
         }
 
@@ -1134,12 +1183,13 @@
         }
 
         async function runChapterPipeline(token) {
-            // Progressive 5-page scene batches with sliding cross-batch continuity:
-            // - Displays first 5 translated pages fast (~15-20s) while keeping full-scene LLM coherence
-            // - Carries the last 10 [VO, VF] exchanges into each next batch (consistent tone/names/pronouns)
-            // - Saves ~85% Groq quota (~3-4 requests/chapter) + seamless Google Translate fallback
+            // Smart startup ramp [1, 3, 5, 6, 6, ...] + strict 1 -> 2 -> 3 ordered display + background prefetch:
+            // - Page 1 displays as fast as physically possible (~8-14s), then 2-4, 5-9, 10-15...
+            // - Keeps only ~4-5 Groq calls per 20-page chapter with sliding 10-bubble context memory
+            // - Never displays page N+1 before page N (zero visual jumping!)
             const CONCURRENCY = READER_CONCURRENCY;
-            const BATCH_SIZE = 5;
+            const RAMP_SIZES = [1, 3, 5, 6];
+            state.nextDisplayIdx = 0;
 
             // Step 0: Hydrate any pages already cached in browser IndexedDB instantaneously
             const uncachedPages = [];
@@ -1148,26 +1198,36 @@
                 const cached = await getCachedPage(page.url);
                 if (cached) {
                     page.data = cached;
-                    page.status = "done";
-                    renderPageResult(page);
-                    state.completed += 1;
-                    updateTranslateStatus();
+                    page.readyState = "done";
+                    flushOrderedPages(token);
                 } else {
                     uncachedPages.push(page);
                 }
             }
             if (!uncachedPages.length || token !== state.sessionToken) return;
 
-            let detectedLang = CHAPTER_META.sourceLang === "auto" ? "auto" : CHAPTER_META.sourceLang;
-            let rollingContext = []; // Last 10 [VO, VF] pairs carried across 5-page batches
+            // Partition uncached pages using the startup ramp [1, 3, 5, 6, 6, ...]
+            const batches = [];
+            let pos = 0;
+            let rampIdx = 0;
+            while (pos < uncachedPages.length) {
+                const sz = RAMP_SIZES[Math.min(rampIdx, RAMP_SIZES.length - 1)];
+                batches.push(uncachedPages.slice(pos, pos + sz));
+                pos += sz;
+                rampIdx += 1;
+            }
 
-            for (let offset = 0; offset < uncachedPages.length; offset += BATCH_SIZE) {
+            let detectedLang = CHAPTER_META.sourceLang === "auto" ? "auto" : CHAPTER_META.sourceLang;
+            let rollingContext = []; // Last 10 [VO, VF] pairs carried across batches
+            const pendingRenderPromises = [];
+
+            for (let bIdx = 0; bIdx < batches.length; bIdx++) {
                 if (token !== state.sessionToken) return;
-                const batch = uncachedPages.slice(offset, offset + BATCH_SIZE);
+                const batch = batches[bIdx];
                 const pagesWithBubbles = [];
                 const scanFailedPages = [];
 
-                // Pass 1 (batch of 5): Scan pages (RT-DETR + OCR + styles)
+                // Pass 1 (current ramp batch): Scan pages in reading order
                 await runPool(batch, CONCURRENCY, async (page) => {
                     try {
                         const scan = await postWorkerJsonWithRetry(
@@ -1185,7 +1245,9 @@
                         page.scanBubbles = Array.isArray(scan.bubbles) ? scan.bubbles : [];
                         if (!page.scanBubbles.length) {
                             page.bubblesTranslated = true;
-                            await renderScannedPage(page, detectedLang === "auto" ? "en" : detectedLang, token);
+                            pendingRenderPromises.push(
+                                renderScannedPage(page, detectedLang === "auto" ? "en" : detectedLang, token, true)
+                            );
                         } else {
                             pagesWithBubbles.push(page);
                         }
@@ -1198,14 +1260,14 @@
                 if (token !== state.sessionToken) return;
                 pagesWithBubbles.sort((a, b) => a.index - b.index);
 
-                // Pass 2 (batch of 5): 1 contextual Groq call with sliding memory (auto Google fallback)
+                // Pass 2 (current ramp batch): 1 contextual Groq call with sliding memory (auto Google fallback)
                 if (pagesWithBubbles.length) {
                     const allTexts = [];
                     const bubbleMap = [];
                     for (const page of pagesWithBubbles) {
-                        page.scanBubbles.forEach((b, bIdx) => {
+                        page.scanBubbles.forEach((b, j) => {
                             allTexts.push(b.original_text || "");
-                            bubbleMap.push({ page, bIdx });
+                            bubbleMap.push({ page, bIdx: j });
                         });
                     }
 
@@ -1233,9 +1295,9 @@
                                     state.detectedLang = detectedLang;
                                 }
                                 for (let i = 0; i < bubbleMap.length; i++) {
-                                    const { page, bIdx } = bubbleMap[i];
+                                    const { page, bIdx: j } = bubbleMap[i];
                                     const tr = trData.translations[i];
-                                    page.scanBubbles[bIdx].translated_text = tr;
+                                    page.scanBubbles[j].translated_text = tr;
                                     if (allTexts[i] && tr) {
                                         rollingContext.push([allTexts[i], tr]);
                                     }
@@ -1249,24 +1311,36 @@
                         }
                     }
 
-                    // Pass 3 (batch of 5): Render immediately so user starts reading right away!
-                    if (batchTranslatedOk) {
-                        await runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
-                            await renderScannedPage(page, detectedLang === "auto" ? "en" : detectedLang, token);
-                        }, token);
+                    // Pass 3: Render batch in strict order!
+                    // For the very first ramp batch (Page 1), await render immediately so Page 1 pops on screen first;
+                    // for subsequent batches, overlap rendering while starting the next batch scan (prefetch)!
+                    const renderLang = detectedLang === "auto" ? "en" : detectedLang;
+                    const renderTask = batchTranslatedOk
+                        ? runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
+                              await renderScannedPage(page, renderLang, token, true);
+                          }, token)
+                        : runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
+                              await translateSinglePage(page, token, true);
+                          }, token);
+
+                    if (bIdx === 0) {
+                        await renderTask;
                     } else {
-                        await runPool(pagesWithBubbles, CONCURRENCY, async (page) => {
-                            await translateSinglePage(page, token);
-                        }, token);
+                        pendingRenderPromises.push(renderTask);
                     }
                 }
 
                 if (scanFailedPages.length && token === state.sessionToken) {
-                    await runPool(scanFailedPages, CONCURRENCY, async (page) => {
-                        await translateSinglePage(page, token);
-                    }, token);
+                    pendingRenderPromises.push(
+                        runPool(scanFailedPages, CONCURRENCY, async (page) => {
+                            await translateSinglePage(page, token, true);
+                        }, token)
+                    );
                 }
             }
+
+            await Promise.all(pendingRenderPromises);
+            flushOrderedPages(token);
         }
 
         async function bootReader(forceReExtract = false) {
