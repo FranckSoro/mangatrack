@@ -744,32 +744,37 @@ def _build_safe_bubble_interior_mask(
     bg_arr = np.array(bg_rgb, dtype=np.float32)
     is_bg = (np.linalg.norm(roi - bg_arr, axis=2) < 42.0).astype(np.uint8) * 255
 
-    # Find the connected background component closest to the center of the bubble
+    # Find the LARGEST connected background component overlapping the central 60% of the bubble
+    # (Never pick labels[cy, cx] blindly — center can land inside the tiny white hole of a letter like 'O' or 'R'!)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
     if num_labels <= 1:
         return None
 
-    cy, cx = rh // 2, rw // 2
-    center_lbl = int(labels[cy, cx])
-    if center_lbl == 0:
-        # Center landed on a letter: search a small central window for the largest bg component
-        y0, y1 = max(0, cy - rh // 6), min(rh, cy + rh // 6 + 1)
-        x0, x1 = max(0, cx - rw // 6), min(rw, cx + rw // 6 + 1)
-        sub = labels[y0:y1, x0:x1]
-        vals, counts = np.unique(sub[sub > 0], return_counts=True)
-        if vals.size == 0:
-            return None
-        center_lbl = int(vals[int(np.argmax(counts))])
+    y0, y1 = int(rh * 0.2), max(int(rh * 0.2) + 1, int(rh * 0.8))
+    x0, x1 = int(rw * 0.2), max(int(rw * 0.2) + 1, int(rw * 0.8))
+    sub = labels[y0:y1, x0:x1]
+    vals, counts = np.unique(sub[sub > 0], return_counts=True)
+    if vals.size == 0:
+        return None
 
-    comp = (labels == center_lbl).astype(np.uint8) * 255
+    # Keep the largest central background component (and any secondary large interior pocket >= 15% of its area)
+    order = np.argsort(counts)[::-1]
+    primary_lbl = int(vals[order[0]])
+    primary_count = int(counts[order[0]])
+    if primary_count < int(rh * rw * 0.08):
+        return None
+
+    comp = (labels == primary_lbl).astype(np.uint8) * 255
+    for idx in order[1:3]:
+        if int(counts[idx]) >= int(primary_count * 0.15):
+            comp[labels == int(vals[idx])] = 255
 
     # Fill all internal holes (the text letters!) inside the bubble's background component
     contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
     filled = np.zeros((rh, rw), dtype=np.uint8)
-    largest = max(contours, key=cv2.contourArea)
-    cv2.drawContours(filled, [largest], -1, 255, thickness=-1)
+    cv2.drawContours(filled, contours, -1, 255, thickness=-1)
 
     # Erode by 5px so we stay strictly inside the bubble border (never erase the dark/colored outline!)
     erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
@@ -828,9 +833,12 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     erase_mask = cv2.dilate(erase_mask, k_dil, iterations=1)
                     # Strictly clamp to the eroded bubble interior so the outline is NEVER touched!
                     clamped = cv2.bitwise_and(erase_mask, safe_interior)
-                    roi = result[by1:by2, bx1:bx2]
-                    roi[clamped > 0] = bg_rgb
-                    continue
+                    # Safety guard: if safe_interior missed >45% of detected OCR lines (e.g. open/split bubble),
+                    # also erase the tight OCR line polygons directly so original text NEVER leaks behind!
+                    if cv2.countNonZero(clamped) >= int(cv2.countNonZero(erase_mask) * 0.55):
+                        roi = result[by1:by2, bx1:bx2]
+                        roi[clamped > 0] = bg_rgb
+                        continue
 
             # Fallback when no parent_bubble_box exists: tight local polygon fill
             for line in bubble.lines:
