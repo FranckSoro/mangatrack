@@ -40,8 +40,15 @@ def _is_saturated_color(rgb: Tuple[int, int, int]) -> bool:
 
 
 def _pick_font_path(bubble: TextBubble) -> Path:
-    """Choose the bundled comic TTF font best matching the original lettering style."""
-    if bubble.is_shouting and (FONTS_DIR / "Bangers-Regular.ttf").exists():
+    """Choose the bundled comic TTF font best matching the original lettering style (always legible!)."""
+    raw_len = len((bubble.translated_text or bubble.original_text or "").strip())
+    # Reserve chunky Bangers display font strictly for short dramatic shouts/SFX on artwork (never normal bubbles!)
+    if (
+        bubble.is_shouting
+        and raw_len <= 18
+        and (bubble.is_complex_bg or bubble.bubble_kind == "free_text")
+        and (FONTS_DIR / "Bangers-Regular.ttf").exists()
+    ):
         return FONTS_DIR / "Bangers-Regular.ttf"
     if bubble.is_italic and (FONTS_DIR / "ComicNeue-BoldItalic.ttf").exists():
         return FONTS_DIR / "ComicNeue-BoldItalic.ttf"
@@ -96,8 +103,12 @@ def _compute_bubble_interior(
     if px2 <= px1 + 20 or py2 <= py1 + 20:
         return None
 
-    cx = max(px1, min(px2 - 1, bubble.x + bubble.w // 2))
-    cy = max(py1, min(py2 - 1, bubble.y + bubble.h // 2))
+    if bubble.parent_bubble_box is not None:
+        cx = max(px1, min(px2 - 1, (px1 + px2) // 2))
+        cy = max(py1, min(py2 - 1, (py1 + py2) // 2))
+    else:
+        cx = max(px1, min(px2 - 1, bubble.x + bubble.w // 2))
+        cy = max(py1, min(py2 - 1, bubble.y + bubble.h // 2))
 
     # 1. Measure real vertical interior of the speech bubble by walking up & down from (cx, cy)
     col = cleaned_rgb[py1:py2, cx].astype(np.float32)
@@ -114,11 +125,15 @@ def _compute_bubble_interior(
     bubble_top = py1 + ty
     bubble_bot = py1 + by
     interior_h = max(bubble.h, bubble_bot - bubble_top)
-    v_margin = max(14, min(36, int(interior_h * 0.13)))
+    v_margin = max(16, min(40, int(interior_h * 0.14)))
 
-    # Allow vertical expansion into genuine empty bubble space (up to +75% of original text height each side)
-    avail_y1 = min(bubble.y, max(bubble_top + v_margin, bubble.y - int(bubble.h * 0.75)))
-    avail_y2 = max(bubble.y + bubble.h, min(bubble_bot - v_margin, bubble.y + bubble.h + int(bubble.h * 0.75)))
+    if bubble.parent_bubble_box is not None:
+        # Center cleanly inside the FULL real speech bubble (prevents text sitting at the bottom of a tall bubble!)
+        avail_y1 = bubble_top + v_margin
+        avail_y2 = bubble_bot - v_margin
+    else:
+        avail_y1 = min(bubble.y, max(bubble_top + v_margin, bubble.y - int(bubble.h * 0.75)))
+        avail_y2 = max(bubble.y + bubble.h, min(bubble_bot - v_margin, bubble.y + bubble.h + int(bubble.h * 0.75)))
     if avail_y2 - avail_y1 < bubble.h:
         avail_y1, avail_y2 = bubble.y, bubble.y + bubble.h
 
@@ -360,9 +375,9 @@ def _fit_bubble_layout(
 
     # FreeType cap-height of ComicNeue is ~0.72 * font.size, so 1.22x orig_line_h matches original visual size.
     # For spacious round speech bubbles, ensure text never looks microscopic relative to bubble size!
-    bubble_comfort_cap = int(min(avail_h, med_w) * 0.135) if (oval_shape and min(avail_h, med_w) >= 130) else 0
-    max_font = int(min(68, max(18, orig_line_h * 1.22, bubble_comfort_cap)))
-    min_font = 12
+    bubble_comfort_cap = int(min(avail_h, med_w) * 0.145) if (oval_shape and min(avail_h, med_w) >= 130) else 0
+    max_font = int(min(68, max(20, orig_line_h * 1.24, bubble_comfort_cap)))
+    min_font = 13
 
     best_font = _load_font(font_path, min_font)
     best_lines = _wrap_text_balanced(draw, text, best_font, eff_w, oval_shape=oval_shape)
@@ -459,15 +474,29 @@ def render_translated_bubbles_onto_image(
         text_rgb = _hex_to_rgb(bubble.text_color, (17, 17, 17))
         bg_rgb = _hex_to_rgb(bubble.bg_color, (255, 255, 255))
         stroke_rgb = _hex_to_rgb(bubble.stroke_color) if bubble.stroke_color else None
+
+        bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
+        text_lum = 0.299 * text_rgb[0] + 0.587 * text_rgb[1] + 0.114 * text_rgb[2]
+
+        # Readability guard: on light/white speech bubbles, keep text crisp and dark enough to read cleanly
+        if bg_lum >= 180 and text_lum > 155 and not bubble.is_complex_bg:
+            text_rgb = (24, 24, 28)
+            text_lum = 24.5
+
         # Safety guard: NEVER draw a stroke of the same color as the text (prevents bloated marshmallow letters!)
         if stroke_rgb is not None:
             rgb_dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(text_rgb, stroke_rgb)))
             if rgb_dist < 55.0:
                 stroke_rgb = None
-        has_colored_glow = bool(stroke_rgb and _is_saturated_color(stroke_rgb))
 
-        bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
-        text_lum = 0.299 * text_rgb[0] + 0.587 * text_rgb[1] + 0.114 * text_rgb[2]
+        # Colored outer glow ONLY belongs on dark/black horror panels with bright text — NEVER on white bubbles!
+        has_colored_glow = bool(
+            stroke_rgb
+            and _is_saturated_color(stroke_rgb)
+            and bg_lum < 95
+            and text_lum > 165
+        )
+
         stroke_w = 0
         if has_colored_glow and stroke_rgb:
             stroke_w = max(1, min(2, int(font.size * 0.05)))

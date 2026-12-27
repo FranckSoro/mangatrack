@@ -723,13 +723,71 @@ def group_lines_into_bubbles(
     return bubbles
 
 
+def _build_safe_bubble_interior_mask(
+    img_rgb: np.ndarray,
+    bx1: int,
+    by1: int,
+    bx2: int,
+    by2: int,
+    bg_rgb: Tuple[int, int, int],
+) -> Optional[np.ndarray]:
+    """
+    Compute the exact interior mask of a uniform speech bubble strictly INSIDE its outline
+    (eroded by 4px so we NEVER chop the circular/oval border of the bubble, while erasing 100%
+    of all ink inside the bubble including stylized letters partially missed by OCR).
+    Returns a uint8 mask of shape (by2 - by1, bx2 - bx1) with 255 inside safe interior, or None.
+    """
+    rh, rw = by2 - by1, bx2 - bx1
+    if rh < 24 or rw < 24:
+        return None
+    roi = img_rgb[by1:by2, bx1:bx2].astype(np.float32)
+    bg_arr = np.array(bg_rgb, dtype=np.float32)
+    is_bg = (np.linalg.norm(roi - bg_arr, axis=2) < 42.0).astype(np.uint8) * 255
+
+    # Find the connected background component closest to the center of the bubble
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
+    if num_labels <= 1:
+        return None
+
+    cy, cx = rh // 2, rw // 2
+    center_lbl = int(labels[cy, cx])
+    if center_lbl == 0:
+        # Center landed on a letter: search a small central window for the largest bg component
+        y0, y1 = max(0, cy - rh // 6), min(rh, cy + rh // 6 + 1)
+        x0, x1 = max(0, cx - rw // 6), min(rw, cx + rw // 6 + 1)
+        sub = labels[y0:y1, x0:x1]
+        vals, counts = np.unique(sub[sub > 0], return_counts=True)
+        if vals.size == 0:
+            return None
+        center_lbl = int(vals[int(np.argmax(counts))])
+
+    comp = (labels == center_lbl).astype(np.uint8) * 255
+
+    # Fill all internal holes (the text letters!) inside the bubble's background component
+    contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    filled = np.zeros((rh, rw), dtype=np.uint8)
+    largest = max(contours, key=cv2.contourArea)
+    cv2.drawContours(filled, [largest], -1, 255, thickness=-1)
+
+    # Erode by 5px so we stay strictly inside the bubble border (never erase the dark/colored outline!)
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    safe_interior = cv2.erode(filled, erode_k, iterations=1)
+    if cv2.countNonZero(safe_interior) < 100:
+        return None
+    return safe_interior
+
+
 def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.ndarray:
     """
-    Cleanly erase original text inside detected bubbles WITHOUT blurry OpenCV blobs:
-    - On uniform speech bubbles (white, cream, black, tinted): crisp solid fill matching exact bubble bg_color.
+    Cleanly erase original text inside detected bubbles WITHOUT blurry OpenCV blobs
+    and WITHOUT ever chopping the speech-bubble outline:
+    - On uniform speech bubbles (white, cream, black, tinted): crisp solid fill clamped strictly
+      inside the bubble's eroded interior mask (erases 100% of original ink, even partially OCR'd
+      brush words, while keeping the circular bubble border 100% intact!).
     - On complex/textured artwork (floating titles, SFX, text over drawings):
-      uses LaMa-ONNX neural inpainting on tight text-line masks so panel borders, speed lines,
-      and drawings are cleanly reconstructed!
+      uses LaMa-ONNX neural inpainting on tight text-line masks.
     """
     if not bubbles:
         return img_rgb.copy()
@@ -741,10 +799,43 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
     for bubble in bubbles:
         bg_rgb = tuple(int(bubble.bg_color[i : i + 2], 16) for i in (1, 3, 5))
         if not bubble.is_complex_bg:
-            # Crisp solid fill on tight local bounding box (avoids allocating 14MB full-strip masks per line!)
+            if bubble.bubble_kind == "bubble" and bubble.parent_bubble_box is not None:
+                bx1, by1, bx2, by2 = bubble.parent_bubble_box
+                bx1, by1 = max(0, bx1), max(0, by1)
+                bx2, by2 = min(img_w, bx2), min(img_h, by2)
+                safe_interior = _build_safe_bubble_interior_mask(img_rgb, bx1, by1, bx2, by2, bg_rgb)
+                if safe_interior is not None:
+                    rh, rw = by2 - by1, bx2 - bx1
+                    erase_mask = np.zeros((rh, rw), dtype=np.uint8)
+
+                    # Cover full RT-DETR text_bubble box (catches stylized brush words OCR missed!)
+                    if bubble.parent_text_box is not None:
+                        tx1, ty1, tx2, ty2 = bubble.parent_text_box
+                        pad_t = 14
+                        rx1 = max(0, tx1 - pad_t - bx1)
+                        ry1 = max(0, ty1 - pad_t - by1)
+                        rx2 = min(rw, tx2 + pad_t - bx1)
+                        ry2 = min(rh, ty2 + pad_t - by1)
+                        if rx2 > rx1 and ry2 > ry1:
+                            erase_mask[ry1:ry2, rx1:rx2] = 255
+
+                    # Also cover every detected OCR line polygon
+                    for line in bubble.lines:
+                        pts = np.array(line.polygon, dtype=np.int32) - np.array([bx1, by1], dtype=np.int32)
+                        cv2.fillPoly(erase_mask, [pts], 255)
+
+                    k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+                    erase_mask = cv2.dilate(erase_mask, k_dil, iterations=1)
+                    # Strictly clamp to the eroded bubble interior so the outline is NEVER touched!
+                    clamped = cv2.bitwise_and(erase_mask, safe_interior)
+                    roi = result[by1:by2, bx1:bx2]
+                    roi[clamped > 0] = bg_rgb
+                    continue
+
+            # Fallback when no parent_bubble_box exists: tight local polygon fill
             for line in bubble.lines:
                 pts = np.array(line.polygon, dtype=np.int32)
-                pad = 8
+                pad = 6
                 lx1 = max(0, int(np.min(pts[:, 0])) - pad)
                 ly1 = max(0, int(np.min(pts[:, 1])) - pad)
                 lx2 = min(img_w, int(np.max(pts[:, 0])) + pad + 1)
@@ -754,7 +845,7 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                 local_pts = pts - np.array([lx1, ly1], dtype=np.int32)
                 poly_mask = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
                 cv2.fillPoly(poly_mask, [local_pts], 255)
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
                 local_mask = cv2.dilate(poly_mask, kernel, iterations=1)
                 roi = result[ly1:ly2, lx1:lx2]
                 roi[local_mask > 0] = bg_rgb
