@@ -96,7 +96,7 @@ class EphemeralPageCache:
             self._store.popitem(last=False)
 
 
-page_cache = EphemeralPageCache(max_items=40, ttl_seconds=900)
+page_cache = EphemeralPageCache(max_items=15, ttl_seconds=600)
 
 
 class ExtractRequest(BaseModel):
@@ -207,8 +207,8 @@ def _process_page_bytes(
         )
 
     # Reuse original bytes directly (zero re-encoding cost!) whenever image wasn't resized
-    orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=90)
-    translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=92)
+    orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=86)
+    translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
 
     payload = {
         "width": img_w,
@@ -221,12 +221,12 @@ def _process_page_bytes(
         "bubbles": serialized_bubbles,
         "original_image": orig_uri,
         "translated_image": translated_uri,
-        "cleaned_image": translated_uri,
     }
     page_cache.set(cache_key, payload)
     return payload
 
 
+@app.get("/")
 @app.get("/health")
 def health():
     from .lama_inpainter import DEFAULT_MODEL_PATH

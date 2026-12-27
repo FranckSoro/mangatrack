@@ -109,7 +109,7 @@ def translator_home(request):
 def api_worker_health(request):
     """Vérifie si le microservice de traduction open-source est joignable."""
     try:
-        with httpx.Client(timeout=4.0) as client:
+        with httpx.Client(timeout=20.0) as client:
             resp = client.get(_worker_url('/health'))
             if resp.status_code == 200:
                 return JsonResponse({'online': True, 'worker': resp.json()})
