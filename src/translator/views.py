@@ -406,8 +406,10 @@ def api_scan_page(request):
             'image_url': payload.get('image_url', ''),
             'referer': payload.get('referer'),
             'source_lang': payload.get('source_lang', 'auto'),
+            'target_lang': payload.get('target_lang'),
             'chapter_title': payload.get('chapter_title'),
             'skip_free_text': bool(payload.get('skip_free_text', False)),
+            'bypass_cache': bool(payload.get('bypass_cache', False)),
         },
         timeout_msg="Délai dépassé lors de l'analyse de cette planche.",
     )
@@ -456,8 +458,11 @@ def api_render_page(request):
         {
             'image_url': payload.get('image_url', ''),
             'referer': payload.get('referer'),
+            'source_lang': payload.get('source_lang', 'auto'),
             'target_lang': payload.get('target_lang', 'fr'),
             'detected_lang': payload.get('detected_lang', 'en'),
+            'skip_free_text': bool(payload.get('skip_free_text', False)),
+            'save_cache': bool(payload.get('save_cache', True)),
             'bubbles': payload.get('bubbles') or [],
         },
         timeout_msg='Délai dépassé lors du rendu de cette planche.',

@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from .bubble_detector import DEFAULT_DETECTOR_PATH, detect_comic_regions, get_bubble_detector_session
 from .extractor import ExtractionError, extract_chapter_from_url, fetch_image_bytes
 from .filters import filter_bubbles_for_quality
+from .json_cache import SharedJsonTranslationCache
 from .lama_inpainter import get_lama_session
 from .ocr_engine import detect_ocr_lines, detect_ocr_lines_in_regions, get_ocr_engine
 from .runtime_config import (
@@ -147,6 +148,7 @@ class EphemeralBytesCache:
 
 page_cache = EphemeralPageCache(max_items=PAGE_CACHE_ITEMS, ttl_seconds=300)
 raw_image_cache = EphemeralBytesCache(max_bytes=RAW_IMAGE_CACHE_BYTES, ttl_seconds=300)
+shared_json_cache = SharedJsonTranslationCache()
 # Vercel Hobby (2GB / 1 vCPU): Semaphore(1); Local / multi-core VPS: parallel page inference
 _INFERENCE_SEMAPHORE = threading.Semaphore(INFERENCE_CONCURRENCY)
 
@@ -171,8 +173,10 @@ class ScanPageRequest(BaseModel):
     image_url: str
     referer: Optional[str] = None
     source_lang: str = "auto"
+    target_lang: Optional[str] = None
     chapter_title: Optional[str] = None
     skip_free_text: bool = False
+    bypass_cache: bool = False
 
 
 class TranslateChapterRequest(BaseModel):
@@ -189,8 +193,11 @@ class TranslateChapterRequest(BaseModel):
 class RenderPageRequest(BaseModel):
     image_url: str
     referer: Optional[str] = None
+    source_lang: str = "auto"
     target_lang: str = "fr"
     detected_lang: str = "en"
+    skip_free_text: bool = False
+    save_cache: bool = True
     bubbles: List[Dict[str, Any]] = []
 
 
@@ -554,6 +561,7 @@ def health():
         "inpainter": "lama-onnx" if lama_ready else "opencv",
         "translator_backend": backend_label,
         "groq_configured": groq_configured,
+        "json_cache": shared_json_cache.stats(),
         "supported_languages": SUPPORTED_LANGUAGES,
         "permanent_storage": False,
     }
@@ -645,20 +653,38 @@ async def api_translate_page(
 
 @app.post("/api/scan-page")
 async def api_scan_page(req: ScanPageRequest):
-    """Pass 1: Detect bubbles, run OCR, and return compact style+text metadata (no image returned)."""
+    """
+    Pass 1: Detect bubbles, run OCR, and return compact style+text metadata (no image returned).
+    If a shared JSON translation cache hit exists for (image_url, source_lang, target_lang, skip_free_text),
+    returns immediately in ~1ms with `already_translated: true` (skipping download, RT-DETR, OCR, and Groq!).
+    """
+    if req.target_lang and not req.bypass_cache:
+        cached = shared_json_cache.get(req.image_url, req.source_lang, req.target_lang, req.skip_free_text)
+        if cached is None and req.source_lang != "auto":
+            cached = shared_json_cache.get(req.image_url, "auto", req.target_lang, req.skip_free_text)
+        if cached is not None:
+            return {
+                **cached,
+                "cache_hit": True,
+                "already_translated": True,
+            }
+
     try:
         raw_bytes = await asyncio.to_thread(_fetch_image_cached, req.image_url, req.referer)
     except ExtractionError as exc:
         raise HTTPException(status_code=422, detail={"message": str(exc)}) from exc
 
     try:
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             _scan_page_bytes,
             raw_bytes,
             req.source_lang,
             req.chapter_title,
             req.skip_free_text,
         )
+        res["cache_hit"] = False
+        res["already_translated"] = False
+        return res
     except Exception as exc:
         logger.exception("Page scan error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors de l'analyse de la planche : {exc}"}) from exc
@@ -699,13 +725,26 @@ async def api_render_page(req: RenderPageRequest):
         raise HTTPException(status_code=422, detail={"message": str(exc)}) from exc
 
     try:
-        return await asyncio.to_thread(
+        rendered = await asyncio.to_thread(
             _render_page_bytes,
             raw_bytes,
             req.bubbles,
             req.target_lang,
             req.detected_lang,
         )
+        # Persist ONLY compact bubble metadata + translated text (~1.5 KB compressed, ZERO image bytes!)
+        if req.save_cache and req.image_url and req.target_lang:
+            cache_entry = {
+                "width": rendered.get("width", 0),
+                "height": rendered.get("height", 0),
+                "detected_lang": req.detected_lang,
+                "bubbles_count": len(req.bubbles),
+                "bubbles": req.bubbles,
+            }
+            shared_json_cache.set(req.image_url, req.source_lang, req.target_lang, req.skip_free_text, cache_entry)
+            if req.source_lang != "auto":
+                shared_json_cache.set(req.image_url, "auto", req.target_lang, req.skip_free_text, cache_entry)
+        return rendered
     except Exception as exc:
         logger.exception("Page render error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors du rendu de la planche : {exc}"}) from exc

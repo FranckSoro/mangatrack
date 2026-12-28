@@ -756,7 +756,8 @@
         async function clearChapterCacheAndRetranslate() {
             closeDrawers();
             await clearChapterCache();
-            showToast("Cache local vidé — retraduction en cours…", "info");
+            state.bypassSharedCache = true;
+            showToast("Cache vidé — retraduction complète en cours…", "info");
             bootReader(true);
         }
 
@@ -1060,7 +1061,7 @@
             }
         }
 
-        async function renderScannedPage(page, detectedLang, token, ordered = true) {
+        async function renderScannedPage(page, detectedLang, token, ordered = true, saveCache = true) {
             if (token !== state.sessionToken) return;
             try {
                 const data = await postWorkerJsonWithRetry(
@@ -1068,8 +1069,11 @@
                     {
                         image_url: page.url,
                         referer: state.referer,
+                        source_lang: CHAPTER_META.sourceLang,
                         target_lang: CHAPTER_META.targetLang,
                         detected_lang: detectedLang || "en",
+                        skip_free_text: state.skipFreeText,
+                        save_cache: saveCache,
                         bubbles: page.scanBubbles || [],
                     },
                     2
@@ -1220,6 +1224,8 @@
             let detectedLang = CHAPTER_META.sourceLang === "auto" ? "auto" : CHAPTER_META.sourceLang;
             let rollingContext = []; // Last 10 [VO, VF] pairs carried across batches
             const pendingRenderPromises = [];
+            const bypassShared = Boolean(state.bypassSharedCache);
+            state.bypassSharedCache = false;
 
             for (let bIdx = 0; bIdx < batches.length; bIdx++) {
                 if (token !== state.sessionToken) return;
@@ -1227,7 +1233,7 @@
                 const pagesWithBubbles = [];
                 const scanFailedPages = [];
 
-                // Pass 1 (current ramp batch): Scan pages in reading order
+                // Pass 1 (current ramp batch): Check shared JSON cache first (~1ms), else scan RT-DETR + OCR
                 await runPool(batch, CONCURRENCY, async (page) => {
                     try {
                         const scan = await postWorkerJsonWithRetry(
@@ -1236,17 +1242,36 @@
                                 image_url: page.url,
                                 referer: state.referer,
                                 source_lang: detectedLang === "auto" ? CHAPTER_META.sourceLang : detectedLang,
+                                target_lang: CHAPTER_META.targetLang,
                                 chapter_title: state.chapterTitle,
                                 skip_free_text: state.skipFreeText,
+                                bypass_cache: bypassShared,
                             },
                             2
                         );
                         if (token !== state.sessionToken) return;
                         page.scanBubbles = Array.isArray(scan.bubbles) ? scan.bubbles : [];
-                        if (!page.scanBubbles.length) {
+                        if (scan.already_translated) {
+                            // Shared JSON cache HIT -> skip Pass 2 (Groq) completely & render right away!
+                            page.bubblesTranslated = true;
+                            const hitLang = scan.detected_lang || (detectedLang === "auto" ? "en" : detectedLang);
+                            if (scan.detected_lang && scan.detected_lang !== "auto") {
+                                detectedLang = scan.detected_lang;
+                                state.detectedLang = detectedLang;
+                            }
+                            for (const b of page.scanBubbles) {
+                                if (b.original_text && b.translated_text) {
+                                    rollingContext.push([b.original_text, b.translated_text]);
+                                }
+                            }
+                            rollingContext = rollingContext.slice(-10);
+                            pendingRenderPromises.push(
+                                renderScannedPage(page, hitLang, token, true, false)
+                            );
+                        } else if (!page.scanBubbles.length) {
                             page.bubblesTranslated = true;
                             pendingRenderPromises.push(
-                                renderScannedPage(page, detectedLang === "auto" ? "en" : detectedLang, token, true)
+                                renderScannedPage(page, detectedLang === "auto" ? "en" : detectedLang, token, true, true)
                             );
                         } else {
                             pagesWithBubbles.push(page);
