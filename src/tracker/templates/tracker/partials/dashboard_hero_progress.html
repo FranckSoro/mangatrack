@@ -16,7 +16,12 @@
             +1 · Marquer Ch. {{ spotlight_next_chapter|format_chapter }} lu
         </button>
 
-        {% if spotlight_next_translate_url %}
+        {% if spotlight_next_release %}
+        <a href="{% url 'read_chapter_slug' spotlight_series.series.slug spotlight_next_release.formatted_number %}"
+           class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#09090B] hover:bg-white/90 font-semibold text-sm transition-all active:scale-95">
+            {% if spotlight_next_release.is_direct_fr %}Lire Ch. {{ spotlight_next_release.formatted_number }} (VF) →{% else %}Continuer Ch. {{ spotlight_next_release.formatted_number }} (Traduit) →{% endif %}
+        </a>
+        {% elif spotlight_next_translate_url %}
         <a href="{% url 'translator:home' %}?url={{ spotlight_next_translate_url|urlencode }}&source={{ spotlight_series.preferred_source_lang }}&target={{ spotlight_series.preferred_target_lang }}&series_id={{ spotlight_series.series.id }}&autostart=1"
            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#09090B] hover:bg-white/90 font-semibold text-sm transition-all active:scale-95">
             Traduire Ch. {{ spotlight_next_chapter|format_chapter }} →

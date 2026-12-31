@@ -68,9 +68,9 @@
 
     <!-- Sticky Glassmorphism Topbar (No 256px Sidebar — 100% Width for Covers & Reader) -->
     <header id="mt-main-header" class="sticky top-0 z-40 mt-topbar">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 lg:gap-4">
             <!-- Left: Brand + Primary Nav -->
-            <div class="flex items-center gap-4 lg:gap-6 shrink-0">
+            <div class="flex items-center gap-3 lg:gap-5 min-w-0">
                 <a href="{% if user.is_authenticated %}{% url 'tracker:dashboard' %}{% else %}{% url 'tracker:login' %}{% endif %}"
                    class="flex items-center gap-2.5 shrink-0 group">
                     <div class="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-white font-display font-extrabold text-base group-hover:opacity-90 transition-opacity">
@@ -82,29 +82,33 @@
                 </a>
 
                 {% if user.is_authenticated %}
-                <nav class="hidden md:flex items-center gap-0.5 lg:gap-1 shrink-0" aria-label="Navigation principale">
+                <nav class="hidden lg:flex items-center gap-0.5 xl:gap-1 shrink-0" aria-label="Navigation principale">
                     {% with url_name=request.resolver_match.url_name app_name=request.resolver_match.app_name %}
                     <a href="{% url 'tracker:dashboard' %}"
-                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'dashboard' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'dashboard' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
                         Accueil
                     </a>
                     <a href="{% url 'tracker:library' %}"
-                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'library' or url_name == 'series_detail' or url_name == 'add_series' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'library' or url_name == 'series_detail' or url_name == 'add_series' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
                         Bibliothèque
                     </a>
+                    <a href="{% url 'tracker:explore' %}"
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'explore' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        Explorer
+                    </a>
                     <a href="{% url 'translator:home' %}"
-                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 {% if app_name == 'translator' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
-                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all flex items-center gap-1.5 {% if app_name == 'translator' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                        <svg class="hidden xl:block w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
                         </svg>
                         Traducteur
                     </a>
                     <a href="{% url 'tracker:reading_history_global' %}"
-                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'reading_history_global' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'reading_history_global' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
                         Historique
                     </a>
                     <a href="{% url 'tracker:list_sites' %}"
-                       class="px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'list_sites' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
+                       class="px-2.5 xl:px-3 py-1.5 rounded-full text-xs xl:text-sm font-medium whitespace-nowrap transition-all {% if url_name == 'list_sites' %}bg-primary/15 text-primary font-semibold{% else %}text-base-content/75 hover:text-base-content hover:bg-base-content/5{% endif %}">
                         Où lire
                     </a>
                     {% endwith %}
@@ -116,7 +120,7 @@
             <div class="flex items-center gap-2 shrink-0">
                 {% if user.is_authenticated %}
                 <!-- Quick Search Pill (Ctrl K) -->
-                <form action="{% url 'tracker:library' %}" method="get" class="hidden xl:flex items-center relative">
+                <form action="{% url 'tracker:library' %}" method="get" class="hidden 2xl:flex items-center relative">
                     <svg class="w-4 h-4 text-base-content/45 absolute left-3.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                     </svg>
@@ -126,7 +130,7 @@
                         name="search"
                         value="{{ request.GET.search|default:'' }}"
                         placeholder="Rechercher…"
-                        class="w-48 2xl:w-60 h-9 pl-9 pr-12 rounded-full text-sm bg-base-100/80 border border-base-content/10 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition-all placeholder:text-base-content/40"
+                        class="w-48 2xl:w-56 h-9 pl-9 pr-12 rounded-full text-sm bg-base-100/80 border border-base-content/10 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition-all placeholder:text-base-content/40"
                     />
                     <kbd class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono-num text-base-content/45 bg-base-300/80 rounded absolute right-2.5 pointer-events-none">Ctrl K</kbd>
                 </form>
@@ -182,11 +186,11 @@
 
                 <!-- User Profile Dropdown -->
                 <div class="dropdown dropdown-end">
-                    <div tabindex="0" role="button" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-base-100/80 border border-base-content/10 hover:border-primary/50 transition-all cursor-pointer">
-                        <div class="w-7 h-7 rounded-full overflow-hidden ring-1 ring-base-content/20">
+                    <div tabindex="0" role="button" class="flex items-center gap-2 p-1 xl:pl-1 xl:pr-2.5 rounded-full bg-base-100/80 border border-base-content/10 hover:border-primary/50 transition-all cursor-pointer">
+                        <div class="w-7 h-7 rounded-full overflow-hidden ring-1 ring-base-content/20 shrink-0">
                             <img src="https://ui-avatars.com/api/?name={{ user.username|urlencode }}&background=e11d48&color=fff&size=80" alt="{{ user.username }}" class="w-full h-full object-cover" />
                         </div>
-                        <span class="hidden sm:inline text-xs font-semibold max-w-[96px] truncate">{{ user.username }}</span>
+                        <span class="hidden xl:inline text-xs font-semibold max-w-[96px] truncate">{{ user.username }}</span>
                     </div>
                     <ul tabindex="0" class="dropdown-content menu z-[60] mt-2 w-56 p-2 rounded-2xl mt-surface shadow-2xl space-y-1">
                         <li class="px-3 py-2 border-b border-base-content/10 mb-1 pointer-events-none">
@@ -236,12 +240,12 @@
     {% endif %}
 
     <!-- Main Full-Width Container -->
-    <main class="flex-1 w-full min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 md:pb-12">
+    <main class="flex-1 w-full min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-12">
         {% block content %}{% endblock %}
     </main>
 
     <!-- Footer -->
-    <footer class="border-t border-base-content/8 bg-base-100/40 mt-auto pb-24 md:pb-0">
+    <footer class="border-t border-base-content/8 bg-base-100/40 mt-auto pb-24 lg:pb-0">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-base-content/55">
             <div class="flex items-center gap-2">
                 <span class="font-display font-bold text-base-content/85">MangaTrack</span>
@@ -258,9 +262,9 @@
         </div>
     </footer>
 
-    <!-- Floating Mobile Pill Dock (AniVerse / RimuComics Pattern) -->
+    <!-- Floating Mobile & Tablet Pill Dock -->
     {% if user.is_authenticated %}
-    <nav id="mt-mobile-dock" class="md:hidden fixed bottom-4 inset-x-3 z-50 flex justify-center pointer-events-none" aria-label="Navigation mobile">
+    <nav id="mt-mobile-dock" class="lg:hidden fixed bottom-4 inset-x-3 z-50 flex justify-center pointer-events-none" aria-label="Navigation mobile">
         {% with url_name=request.resolver_match.url_name app_name=request.resolver_match.app_name %}
         <div class="pointer-events-auto mt-dock rounded-full px-2 py-1.5 flex items-center gap-1 max-w-full">
             <a href="{% url 'tracker:dashboard' %}"
@@ -275,6 +279,13 @@
                aria-label="Bibliothèque">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+                </svg>
+            </a>
+            <a href="{% url 'tracker:explore' %}"
+               class="flex flex-col items-center justify-center w-12 sm:w-14 h-11 rounded-full transition-all {% if url_name == 'explore' %}bg-primary text-white shadow-md shadow-primary/40{% else %}text-base-content/65 hover:text-base-content{% endif %}"
+               aria-label="Explorer">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                 </svg>
             </a>
             <a href="{% url 'translator:home' %}"
@@ -333,7 +344,7 @@
             updateThemeIcon(saved);
         })();
 
-        // Ctrl+K / Cmd+K quick search shortcut (AniVerse-style)
+        // Ctrl+K / Cmd+K quick search shortcut
         document.addEventListener('keydown', function(e) {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
                 const input = document.getElementById('global-search-input');

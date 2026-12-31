@@ -232,7 +232,7 @@ class TranslatorAppTests(TestCase):
         detail_resp = self.client.get(reverse('tracker:series_detail', args=[us.series.slug]))
         self.assertEqual(detail_resp.status_code, 200)
         self.assertContains(detail_resp, payload['reader_url'])
-        self.assertContains(detail_resp, 'Chapitres traduits')
+        self.assertContains(detail_resp, 'Chapitres déjà ouverts dans le lecteur')
 
         # Autre utilisateur ne peut pas ouvrir ce chapitre privé (404)
         other = User.objects.create_user(username='other_reader', password='StrongPassword123!')

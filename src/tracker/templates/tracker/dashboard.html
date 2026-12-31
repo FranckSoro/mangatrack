@@ -160,10 +160,10 @@
             </a>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
             {% for item in ongoing_series|slice:":5" %}
-            <a href="{% url 'tracker:series_detail' item.series.slug %}" class="mt-poster-card overflow-hidden group block">
-                <div class="relative aspect-[2/3] overflow-hidden bg-base-300">
+            <article class="mt-poster-card overflow-hidden group flex flex-col">
+                <a href="{% url 'tracker:series_detail' item.series.slug %}" class="relative aspect-[2/3] overflow-hidden bg-base-300 block">
                     {% if item.series.cover_url %}
                     <img src="{{ item.series.cover_url }}"
                          alt="{{ item.series.title }}"
@@ -174,9 +174,16 @@
                     {% endif %}
                     <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent"></div>
 
-                    <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-black/70 text-white backdrop-blur-md border border-white/10">
-                        {{ item.series.get_series_type_display }}
-                    </span>
+                    <div class="absolute top-2.5 left-2.5 flex flex-col items-start gap-1">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-black/70 text-white backdrop-blur-md border border-white/10">
+                            {{ item.series.get_series_type_display }}
+                        </span>
+                        {% if item.unified_overview and item.unified_overview.unread_total_count > 0 %}
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-primary text-white shadow">
+                            +{{ item.unified_overview.unread_total_count }}
+                        </span>
+                        {% endif %}
+                    </div>
 
                     {% if item.score %}
                     <span class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-black/70 text-amber-300 backdrop-blur-md">
@@ -192,14 +199,35 @@
                         <span class="text-[11px] font-mono-num text-white/75">/ {{ item.series.total_chapters }}</span>
                         {% endif %}
                     </div>
+                </a>
+                <div class="p-3 flex-1 flex flex-col justify-between gap-2">
+                    <div>
+                        <a href="{% url 'tracker:series_detail' item.series.slug %}" class="font-display font-semibold text-sm line-clamp-1 group-hover:text-primary transition-colors block" title="{{ item.series.title }}">
+                            {{ item.series.title }}
+                        </a>
+                        <p class="text-xs text-base-content/50 truncate mt-0.5">{{ item.series.author|default:"Série suivie" }}</p>
+                    </div>
+                    {% if item.unified_overview and item.unified_overview.latest_two %}
+                    <div class="pt-1.5 border-t border-base-content/8 space-y-1">
+                        {% for uch in item.unified_overview.latest_two %}
+                        <a href="{% url 'read_chapter_slug' item.series.slug uch.formatted_number %}"
+                           title="{{ uch.badge_label }}"
+                           class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg transition-colors text-[11px] {% if uch.is_read %}bg-base-200/40 text-base-content/50 opacity-50 hover:opacity-85{% else %}bg-base-200/90 text-base-content font-semibold border border-base-content/10 hover:border-primary/40 hover:bg-primary/15{% endif %}">
+                            <span class="font-mono-num font-semibold min-w-0 truncate flex items-center gap-1.5">
+                                <span class="w-1.5 h-1.5 rounded-full shrink-0 {% if uch.is_direct_fr %}bg-emerald-400{% else %}bg-primary{% endif %}"></span>
+                                <span class="truncate">Ch. {{ uch.formatted_number }}</span>
+                            </span>
+                            {% if uch.is_new and not uch.is_read %}
+                            <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-primary text-white shrink-0">Nouveau</span>
+                            {% elif uch.effective_date %}
+                            <span class="text-[10px] text-base-content/50 shrink-0 font-mono-num whitespace-nowrap">{{ uch.effective_date|chapter_date_label }}</span>
+                            {% endif %}
+                        </a>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
                 </div>
-                <div class="p-3">
-                    <h3 class="font-display font-semibold text-sm line-clamp-1 group-hover:text-primary transition-colors" title="{{ item.series.title }}">
-                        {{ item.series.title }}
-                    </h3>
-                    <p class="text-xs text-base-content/50 truncate mt-0.5">{{ item.series.author|default:"Série suivie" }}</p>
-                </div>
-            </a>
+            </article>
             {% endfor %}
         </div>
     </section>

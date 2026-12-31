@@ -9,8 +9,8 @@
         {% for notification in notifications %}
             <div class="p-3 rounded-xl hover:bg-base-content/5 transition-colors relative {% if not notification.is_read %}bg-primary/10 border-l-2 border-primary{% else %}border-l-2 border-transparent{% endif %}">
                 <div class="flex justify-between items-center mb-1">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider {% if not notification.is_read %}text-primary{% else %}text-base-content/50{% endif %}">
-                        {% if notification.category == 'CHAPTER_UPDATE' %}Chapitre{% else %}Système{% endif %}
+                    <span class="text-[11px] font-semibold uppercase tracking-wider {% if notification.category == 'CHAPTER_EARLY_ACCESS' %}text-primary{% elif notification.category == 'CHAPTER_UPDATE' %}text-emerald-400{% else %}text-base-content/50{% endif %}">
+                        {% if notification.category == 'CHAPTER_UPDATE' %}VF{% elif notification.category == 'CHAPTER_EARLY_ACCESS' %}Traduit en avance{% else %}Système{% endif %}
                     </span>
                     <span class="text-[11px] text-base-content/45">{{ notification.created_at|timesdelta }}</span>
                 </div>

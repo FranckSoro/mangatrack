@@ -20,6 +20,7 @@ from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
 
 from .models import (
+    ChapterRelease,
     Series,
     UserSeries,
     ReadingEntry,
@@ -27,8 +28,11 @@ from .models import (
     ReadingSite,
     Notification,
     NotificationPreference,
+    ScanSource,
+    SeriesSourceLink,
     format_chapter_value,
 )
+from .unified_chapters import build_unified_overviews_for_series_ids
 from .anilist import search_anilist_manga, fetch_anilist_media
 from .forms import (
     SeriesForm,
@@ -122,6 +126,20 @@ def dashboard(request):
         spotlight_next_chapter = spotlight_series.next_chapter_number(spotlight_chapter)
         spotlight_next_translate_url = spotlight_series.resolve_next_chapter_url(spotlight_chapter)
 
+    # Enrichissement multi-sources en 1 seule requête SQL (zéro N+1)
+    dash_series_ids = {item.series_id for item in ongoing_series}
+    last_read_map = {item.series_id: (item.last_chapter or Decimal('0')) for item in ongoing_series}
+    if spotlight_series:
+        dash_series_ids.add(spotlight_series.series_id)
+        last_read_map[spotlight_series.series_id] = spotlight_chapter
+    overviews = build_unified_overviews_for_series_ids(dash_series_ids, last_read_by_series=last_read_map)
+    for item in ongoing_series:
+        item.unified_overview = overviews.get(item.series_id)
+
+    spotlight_next_release = None
+    if spotlight_series and spotlight_series.series_id in overviews:
+        spotlight_next_release = overviews[spotlight_series.series_id].next_unread_chapter(spotlight_chapter)
+
     context = {
         'total_series': total_series,
         'total_chapters_read': total_chapters_read,
@@ -134,6 +152,7 @@ def dashboard(request):
         'spotlight_chapter': spotlight_chapter,
         'spotlight_next_chapter': spotlight_next_chapter,
         'spotlight_next_translate_url': spotlight_next_translate_url,
+        'spotlight_next_release': spotlight_next_release,
     }
 
     return render(request, 'tracker/dashboard.html', context)
@@ -163,15 +182,24 @@ def library(request):
     if search:
         queryset = queryset.filter(series__title__icontains=search)
 
-    # Annotation du dernier chapitre lu et de la dernière activité (lecture ou ajout)
+    # Annotation du dernier chapitre lu, dernière activité et dernière sortie source
     queryset = queryset.annotate(
         last_chapter=Max('reading_entries__chapter_number'),
         last_activity=Coalesce(Max('reading_entries__read_at'), F('added_at')),
+        latest_source_chapter=Max('series__source_links__latest_chapter_number'),
+        latest_source_at=Max('series__source_links__latest_chapter_at'),
     )
+
+    if request.GET.get('updates') == 'on':
+        queryset = queryset.filter(latest_source_chapter__isnull=False).filter(
+            latest_source_chapter__gt=Coalesce(F('last_chapter'), Decimal('0'))
+        )
 
     # Tri (par défaut : dernière activité — toute série lue ou traduite remonte immédiatement en 1re position)
     sort = request.GET.get('sort')
-    if sort == 'title':
+    if sort == '-latest_release':
+        queryset = queryset.order_by(F('latest_source_at').desc(nulls_last=True), '-last_activity')
+    elif sort == 'title':
         queryset = queryset.order_by('series__title')
     elif sort == '-title':
         queryset = queryset.order_by('-series__title')
@@ -190,6 +218,15 @@ def library(request):
     paginator = Paginator(queryset, 24)
     page = request.GET.get('page')
     user_series_list = paginator.get_page(page)
+
+    # Charge les 2 derniers chapitres + badges FR/En avance en 1 seule requête SQL pour la page
+    page_items = list(user_series_list.object_list)
+    page_overviews = build_unified_overviews_for_series_ids(
+        [us.series_id for us in page_items],
+        last_read_by_series={us.series_id: (us.last_chapter or Decimal('0')) for us in page_items},
+    )
+    for us in page_items:
+        us.unified_overview = page_overviews.get(us.series_id)
 
     context = {
         'user_series_list': user_series_list,
@@ -417,6 +454,16 @@ def series_detail(request, slug):
     )
     latest_translated_chapter = translated_chapters[0] if translated_chapters else None
 
+    # Sources liées + Liste Unifiée Intelligente (FR direct + En avance · Traduit)
+    source_links = list(
+        series.source_links.select_related('source').order_by('source__priority', 'source__name')
+    )
+    unified_overview = build_unified_overviews_for_series_ids(
+        [series.id],
+        last_read_by_series={series.id: last_chapter},
+    ).get(series.id)
+    next_unread_unified = unified_overview.next_unread_chapter(last_chapter) if unified_overview else None
+
     # Historique récent (pagination)
     history = user_series.reading_entries.order_by('-read_at')[:20]
 
@@ -430,6 +477,9 @@ def series_detail(request, slug):
         'next_translate_url': user_series.resolve_next_chapter_url(last_chapter),
         'translated_chapters': translated_chapters,
         'latest_translated_chapter': latest_translated_chapter,
+        'source_links': source_links,
+        'unified_overview': unified_overview,
+        'next_unread_unified': next_unread_unified,
         'status_choices': UserSeries.STATUS_CHOICES,
         'score_range': range(1, 11),
         'history': history,

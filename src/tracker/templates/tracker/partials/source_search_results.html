@@ -1,0 +1,43 @@
+{% load tracker_extras %}
+{% if errors %}
+<div class="rounded-xl bg-warning/15 border border-warning/30 px-3 py-2 text-xs text-warning mb-2">
+    {% for err in errors %}<p>{{ err }}</p>{% endfor %}
+</div>
+{% endif %}
+
+{% if results %}
+<div class="space-y-2 max-h-72 overflow-y-auto pr-1">
+    {% for item in results %}
+    <div class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-base-200/80 border border-base-content/10">
+        <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            {% if item.cover_url %}
+            <img src="{{ item.cover_url }}" alt="" class="w-9 h-12 rounded-md object-cover shrink-0 bg-base-300" loading="lazy" />
+            {% endif %}
+            <div class="min-w-0">
+                <p class="text-xs font-display font-bold truncate">{{ item.title }}</p>
+                <div class="flex items-center gap-1.5 mt-0.5">
+                    {% if item.is_fr %}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-400">{{ item.source_name }} · FR</span>
+                    {% else %}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/15 text-primary">{{ item.source_name }} · EN</span>
+                    {% endif %}
+                    {% if item.latest_chapters %}
+                    <span class="text-[10px] font-mono-num text-base-content/55">Ch. {{ item.latest_chapters.0.chapter_number }}</span>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        <form action="{% url 'tracker:series_link_source' series.slug %}" method="post" class="shrink-0">
+            {% csrf_token %}
+            <input type="hidden" name="source_key" value="{{ item.source_key }}">
+            <input type="hidden" name="source_series_id" value="{{ item.source_series_id }}">
+            <input type="hidden" name="base_slug" value="{{ item.base_slug }}">
+            <input type="hidden" name="series_url" value="{{ item.series_url }}">
+            <button type="submit" class="btn btn-xs btn-primary rounded-full px-3">Relier</button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<p class="text-xs text-base-content/55 py-2 text-center">Aucun résultat trouvé pour « {{ query }} ».</p>
+{% endif %}

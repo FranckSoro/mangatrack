@@ -3,7 +3,19 @@ from django.utils.safestring import mark_safe
 from django.db.models import Count, Avg, Max
 from django.urls import reverse
 from django.utils import timezone
-from .models import Genre, Series, UserSeries, ReadingEntry, ReadingSite, Notification, NotificationPreference
+from .models import (
+    ChapterRelease,
+    Genre,
+    Notification,
+    NotificationPreference,
+    ReadingEntry,
+    ReadingSite,
+    ScanSource,
+    Series,
+    SeriesSourceLink,
+    TranslationUsageEvent,
+    UserSeries,
+)
 
 
 @admin.register(Genre)
@@ -243,10 +255,42 @@ class NotificationAdmin(admin.ModelAdmin):
 
 @admin.register(NotificationPreference)
 class NotificationPreferenceAdmin(admin.ModelAdmin):
-    list_display = ['user', 'in_app_enabled', 'email_enabled']
-    list_filter = ['in_app_enabled', 'email_enabled']
+    list_display = ['user', 'in_app_enabled', 'email_enabled', 'notify_fr_releases', 'notify_early_access_releases']
+    list_filter = ['in_app_enabled', 'email_enabled', 'notify_fr_releases', 'notify_early_access_releases']
     search_fields = ['user__username', 'user__email']
     raw_id_fields = ['user']
+
+
+@admin.register(ScanSource)
+class ScanSourceAdmin(admin.ModelAdmin):
+    list_display = ['name', 'key', 'language', 'priority', 'is_enabled', 'health_status', 'last_checked_at']
+    list_filter = ['language', 'is_enabled', 'health_status']
+    search_fields = ['name', 'key', 'base_url']
+    ordering = ['priority', 'name']
+
+
+@admin.register(SeriesSourceLink)
+class SeriesSourceLinkAdmin(admin.ModelAdmin):
+    list_display = ['series', 'source', 'source_series_id', 'latest_chapter_number', 'latest_chapter_at', 'last_synced_at']
+    list_filter = ['source', 'last_synced_at']
+    search_fields = ['series__title', 'source_series_id', 'source_base_slug']
+    raw_id_fields = ['series', 'source']
+
+
+@admin.register(ChapterRelease)
+class ChapterReleaseAdmin(admin.ModelAdmin):
+    list_display = ['source_link', 'chapter_number', 'published_at', 'discovered_at', 'is_locked']
+    list_filter = ['source_link__source', 'is_locked']
+    search_fields = ['source_link__series__title', 'title']
+    raw_id_fields = ['source_link']
+
+
+@admin.register(TranslationUsageEvent)
+class TranslationUsageEventAdmin(admin.ModelAdmin):
+    list_display = ['user', 'series', 'chapter_number', 'source_key', 'usage_date', 'is_cache_hit', 'created_at']
+    list_filter = ['source_key', 'usage_date', 'is_cache_hit']
+    search_fields = ['user__username', 'series__title']
+    raw_id_fields = ['user', 'series']
 
 
 # Personnalisation de l'admin site

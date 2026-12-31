@@ -4,276 +4,504 @@
 {% block title %}{{ user_series.series.title }} — MangaTrack{% endblock %}
 
 {% block content %}
-<div class="space-y-6 fade-in">
-    <!-- Breadcrumb / Back -->
-    <div class="flex flex-wrap items-center justify-between gap-2">
-        <a href="{% url 'tracker:library' %}" class="inline-flex items-center gap-1.5 text-sm font-medium text-base-content/65 hover:text-primary transition-colors">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
-            </svg>
-            Bibliothèque
-        </a>
-        <div class="flex items-center gap-1.5">
-            {% if user_series.series.created_by == user or user.is_superuser %}
-            <a href="{% url 'tracker:edit_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost rounded-full">
-                Modifier série
-            </a>
-            {% endif %}
-            <a href="{% url 'tracker:edit_user_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost rounded-full">
-                Options & URL
-            </a>
-            <a href="{% url 'tracker:delete_series' user_series.series.slug %}" class="btn btn-xs sm:btn-sm btn-ghost text-error hover:bg-error/10 rounded-full">
-                Supprimer
-            </a>
-        </div>
-    </div>
+<div class="space-y-8 fade-in">
 
-    <!-- Cinematic Series Hero (Banner/Blurred Cover + 2:3 Poster + 1-Click Status/Score/Translate) -->
-    <section class="relative rounded-2xl overflow-hidden border border-base-content/10 bg-base-100 shadow-2xl">
+    <!-- READING-FIRST AMBIENT HERO -->
+    <section class="relative rounded-3xl overflow-hidden border border-base-content/8 bg-[#0D0D12] shadow-2xl">
         {% if user_series.series.banner_url %}
-        <div class="absolute inset-0">
-            <img src="{{ user_series.series.banner_url }}" alt="" class="w-full h-full object-cover opacity-35" />
-            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/45"></div>
-            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        <div class="absolute inset-0 pointer-events-none">
+            <img src="{{ user_series.series.banner_url }}" alt="" class="w-full h-full object-cover scale-105 blur-xl opacity-35" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B]/95 via-[#09090B]/80 to-[#09090B]/50"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-[#09090B]/40"></div>
         </div>
         {% elif user_series.series.cover_url %}
-        <div class="absolute inset-0">
-            <img src="{{ user_series.series.cover_url }}" alt="" class="w-full h-full object-cover scale-110 blur-2xl opacity-30" />
-            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/85 to-[#09090B]/55"></div>
-            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent"></div>
+        <div class="absolute inset-0 pointer-events-none">
+            <img src="{{ user_series.series.cover_url }}" alt="" class="w-full h-full object-cover scale-125 blur-3xl opacity-35" />
+            <div class="absolute inset-0 bg-gradient-to-r from-[#09090B]/95 via-[#09090B]/80 to-[#09090B]/55"></div>
+            <div class="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-[#09090B]/35"></div>
         </div>
-        {% else %}
-        <div class="absolute inset-0 bg-[#121215]"></div>
         {% endif %}
 
-        <div class="relative z-10 p-6 sm:p-8 flex flex-col md:flex-row items-center md:items-end gap-6 lg:gap-8 text-white">
-            <!-- Poster 2:3 -->
-            <div class="w-44 sm:w-52 shrink-0 aspect-[2/3] rounded-xl overflow-hidden ring-1 ring-white/15 shadow-2xl bg-base-300">
-                {% if user_series.series.cover_url %}
-                <img src="{{ user_series.series.cover_url }}" alt="{{ user_series.series.title }}" class="w-full h-full object-cover" />
-                {% else %}
-                <div class="w-full h-full flex items-center justify-center text-6xl opacity-40">📚</div>
+        <div class="relative z-10 p-5 sm:p-8 space-y-5 text-white">
+            <!-- Top discreet back link -->
+            <div class="flex items-center justify-between">
+                <a href="{% url 'tracker:library' %}" class="inline-flex items-center gap-1.5 text-xs font-medium text-white/60 hover:text-white transition-colors">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+                    </svg>
+                    Bibliothèque
+                </a>
+                {% if user_series.is_favorite %}
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/25">★ Favori</span>
                 {% endif %}
             </div>
 
-            <!-- Info + 1-Click Controls -->
-            <div class="flex-1 min-w-0 text-center md:text-left space-y-4">
-                <div class="flex flex-wrap items-center justify-center md:justify-start gap-2">
-                    <span class="px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-white/10 text-white/90">
-                        {{ user_series.series.get_series_type_display }}
-                    </span>
-                    {% if user_series.series.total_chapters %}
-                    <span class="px-2.5 py-1 rounded-full text-xs font-mono-num bg-white/10 text-white/85">
-                        {{ user_series.series.total_chapters }} chapitres
-                    </span>
-                    {% endif %}
-                </div>
-
-                <div>
-                    <h1 class="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-tight text-white">
-                        {{ user_series.series.title }}
-                    </h1>
-                    <p class="text-sm text-white/65 mt-1">{{ user_series.series.author|default:"Auteur inconnu" }}</p>
-                </div>
-
-                <!-- Inline 1-Click Status & Score (HTMX) -->
-                {% include 'tracker/partials/series_quick_meta.html' %}
-
-                {% if user_series.series.genres.exists %}
-                <div class="flex flex-wrap justify-center md:justify-start gap-1.5">
-                    {% for genre in user_series.series.genres.all %}
-                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/8 text-white/80 border border-white/10">
-                        {{ genre.name }}
-                    </span>
-                    {% endfor %}
-                </div>
-                {% endif %}
-
-                <div class="flex flex-wrap justify-center md:justify-start gap-2.5 pt-1">
-                    {% if latest_translated_chapter %}
-                    <a href="{% url 'translator:reader' latest_translated_chapter.id %}"
-                       class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary hover:bg-primary/90 text-white font-semibold text-sm transition-all active:scale-95">
-                        ▶ Lire {% if latest_translated_chapter.chapter_number %}Ch. {{ latest_translated_chapter.chapter_number|format_chapter }}{% else %}dernier chapitre{% endif %}
-                    </a>
-                    {% endif %}
-
-                    <button type="button"
-                            hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
-                            hx-swap="none"
-                            hx-disabled-elt="this"
-                            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full {% if latest_translated_chapter %}bg-white/12 hover:bg-white/20 text-white border border-white/20{% else %}bg-primary hover:bg-primary/90 text-white{% endif %} font-semibold text-sm transition-all active:scale-95 cursor-pointer">
-                        +1 · Marquer Ch. {{ next_chapter|format_chapter }} lu
-                    </button>
-
-                    {% if next_translate_url %}
-                    <a href="{% url 'translator:home' %}?url={{ next_translate_url|urlencode }}&source={{ user_series.preferred_source_lang }}&target={{ user_series.preferred_target_lang }}&series_id={{ user_series.series.id }}&autostart=1"
-                       class="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#09090B] hover:bg-white/90 font-semibold text-sm transition-all active:scale-95">
-                        Traduire Ch. {{ next_chapter|format_chapter }} →
-                    </a>
+            <!-- Main Hero Row -->
+            <div class="flex flex-col sm:flex-row items-center sm:items-end gap-6 lg:gap-8">
+                <!-- Crisp 2:3 Cover -->
+                <div class="w-40 sm:w-48 shrink-0 aspect-[2/3] rounded-2xl overflow-hidden ring-1 ring-white/15 shadow-2xl bg-base-300">
+                    {% if user_series.series.cover_url %}
+                    <img src="{{ user_series.series.cover_url }}" alt="{{ user_series.series.title }}" class="w-full h-full object-cover" />
                     {% else %}
-                    <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}"
-                       class="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 font-medium text-sm backdrop-blur-md transition-all">
-                        Ouvrir dans le Traducteur
-                    </a>
+                    <div class="w-full h-full flex items-center justify-center text-5xl opacity-40">📚</div>
                     {% endif %}
+                </div>
+
+                <!-- Focused Right Stack: Micro-Proof -> Title -> Primary CTA + Secondary Overflow -->
+                <div class="flex-1 min-w-0 text-center sm:text-left space-y-4">
+                    <!-- Max 3 compact proof pills -->
+                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                        {% if user_series.score %}
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono-num font-bold bg-black/55 text-amber-300 border border-white/10">
+                            ★ {{ user_series.score }}
+                        </span>
+                        {% endif %}
+                        {% if unified_overview and unified_overview.chapters %}
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono-num font-bold bg-black/55 text-white/90 border border-white/10">
+                            {{ unified_overview.chapters|length }} CH.
+                        </span>
+                        {% elif user_series.series.total_chapters %}
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono-num font-bold bg-black/55 text-white/90 border border-white/10">
+                            {{ user_series.series.total_chapters }} CH.
+                        </span>
+                        {% endif %}
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-white/10 text-white/85">
+                            {{ user_series.series.get_series_type_display }}
+                        </span>
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-black/50 border border-white/10
+                            {% if user_series.status == 'en_cours' %}text-emerald-400
+                            {% elif user_series.status == 'pause' %}text-amber-400
+                            {% elif user_series.status == 'abandonne' %}text-rose-400
+                            {% else %}text-white/85{% endif %}">
+                            ● {{ user_series.get_status_display }}
+                        </span>
+                    </div>
+
+                    <!-- Title & Author -->
+                    <div>
+                        <h1 class="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-tight text-white">
+                            {{ user_series.series.title }}
+                        </h1>
+                        {% if user_series.series.author %}
+                        <p class="text-sm text-white/60 mt-1">{{ user_series.series.author }}</p>
+                        {% endif %}
+                    </div>
+
+                    <!-- Primary Action Cluster: 1 Unmistakable CTA + Quick +1 + Compact Actions Dropdown -->
+                    <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center sm:justify-start gap-2.5 pt-1">
+                        {% if next_unread_unified %}
+                        <a href="{% url 'read_chapter_slug' user_series.series.slug next_unread_unified.formatted_number %}"
+                           class="inline-flex items-center justify-center gap-2 h-12 px-5 sm:px-6 rounded-2xl bg-white hover:bg-white/90 text-[#09090B] font-display font-bold text-sm shadow-lg shadow-white/10 transition-all active:scale-95">
+                            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                            </svg>
+                            <span class="truncate">{% if last_chapter > 0 %}Reprendre Ch. {{ next_unread_unified.formatted_number }}{% else %}Commencer · Ch. {{ next_unread_unified.formatted_number }}{% endif %}</span>
+                            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 {% if next_unread_unified.is_direct_fr %}bg-emerald-500/15 text-emerald-700{% else %}bg-primary/15 text-primary{% endif %}">
+                                {{ next_unread_unified.badge_label }}
+                            </span>
+                        </a>
+                        {% elif latest_translated_chapter %}
+                        <a href="{% url 'translator:reader' latest_translated_chapter.id %}"
+                           class="inline-flex items-center justify-center gap-2 h-12 px-5 sm:px-6 rounded-2xl bg-white hover:bg-white/90 text-[#09090B] font-display font-bold text-sm shadow-lg shadow-white/10 transition-all active:scale-95">
+                            ▶ Reprendre {% if latest_translated_chapter.chapter_number %}Ch. {{ latest_translated_chapter.chapter_number|format_chapter }}{% endif %}
+                        </a>
+                        {% else %}
+                        <button type="button"
+                                hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
+                                hx-swap="none"
+                                hx-disabled-elt="this"
+                                class="inline-flex items-center justify-center gap-2 h-12 px-5 sm:px-6 rounded-2xl bg-white hover:bg-white/90 text-[#09090B] font-display font-bold text-sm shadow-lg transition-all active:scale-95 cursor-pointer">
+                            +1 · Marquer Ch. {{ next_chapter|format_chapter }} lu
+                        </button>
+                        {% endif %}
+
+                        <div class="flex items-center justify-center sm:justify-start gap-2.5">
+                            {% if next_unread_unified or latest_translated_chapter %}
+                            <button type="button"
+                                    hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
+                                    hx-swap="none"
+                                    hx-disabled-elt="this"
+                                    title="Marquer le chapitre {{ next_chapter|format_chapter }} comme lu"
+                                    class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-12 px-4 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/15 font-mono-num font-bold text-xs transition-all active:scale-95 cursor-pointer">
+                                +1 <span class="font-sans font-semibold text-white/75">Ch. {{ next_chapter|format_chapter }}</span>
+                            </button>
+                            {% endif %}
+
+                            <!-- Compact Overflow Menu -->
+                            <div class="dropdown dropdown-end sm:dropdown-bottom">
+                                <div tabindex="0"
+                                     role="button"
+                                     title="Actions sur le titre"
+                                     aria-label="Actions sur le titre"
+                                     class="w-12 h-12 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/15 flex items-center justify-center transition-all cursor-pointer shrink-0">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"></path>
+                                    </svg>
+                                </div>
+                                <ul tabindex="0" class="dropdown-content menu z-40 mt-2 w-56 p-2 rounded-2xl mt-surface text-base-content shadow-2xl space-y-0.5 text-xs sm:text-sm">
+                                    {% if next_translate_url %}
+                                    <li>
+                                        <a href="{% url 'translator:home' %}?url={{ next_translate_url|urlencode }}&source={{ user_series.preferred_source_lang }}&target={{ user_series.preferred_target_lang }}&series_id={{ user_series.series.id }}&autostart=1" class="rounded-xl">
+                                            Traduire Ch. {{ next_chapter|format_chapter }} via URL
+                                        </a>
+                                    </li>
+                                    {% else %}
+                                    <li>
+                                        <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}" class="rounded-xl">
+                                            Ouvrir dans le Traducteur
+                                        </a>
+                                    </li>
+                                    {% endif %}
+                                    <li><a href="{% url 'tracker:edit_user_series' user_series.series.slug %}" class="rounded-xl">Options & notes</a></li>
+                                    {% if user_series.series.created_by == user or user.is_superuser %}
+                                    <li><a href="{% url 'tracker:edit_series' user_series.series.slug %}" class="rounded-xl">Modifier la fiche série</a></li>
+                                    {% endif %}
+                                    <li class="pt-1 mt-1 border-t border-base-content/10">
+                                        <a href="{% url 'tracker:delete_series' user_series.series.slug %}" class="rounded-xl text-error hover:bg-error/10">
+                                            Retirer de ma bibliothèque
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- 2-Column Body -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <!-- Left (8 cols): Synopsis + Notes + Chapter History -->
-        <div class="lg:col-span-8 space-y-6">
-            {% if user_series.series.synopsis %}
-            <div class="mt-surface rounded-2xl p-5 space-y-2">
-                <h2 class="font-display font-bold text-base flex items-center gap-2">
-                    <span class="mt-section-bar"></span>
-                    Synopsis
-                </h2>
-                <p class="whitespace-pre-line text-sm text-base-content/75 leading-relaxed">{{ user_series.series.synopsis }}</p>
-            </div>
-            {% endif %}
+    <!-- ASYMMETRIC 2-COLUMN BODY (Main 8 cols: Chapters FIRST -> Description -> Collapsed History | Right Rail 4 cols: Tracking + Sources) -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
 
-            {% if user_series.notes %}
-            <div class="mt-surface rounded-2xl p-5 space-y-2">
-                <h2 class="font-display font-bold text-base flex items-center gap-2">
-                    <span class="mt-section-bar"></span>
-                    Notes personnelles
-                </h2>
-                <p class="whitespace-pre-wrap text-sm text-base-content/80 leading-relaxed">{{ user_series.notes }}</p>
-            </div>
-            {% endif %}
+        <!-- MAIN COLUMN (8 cols) -->
+        <div class="lg:col-span-8 space-y-8 min-w-0">
 
-            <!-- AniVerse-Style Clickable Translated Chapters Section -->
-            <div class="mt-surface rounded-2xl p-5 space-y-4">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex items-center gap-2.5">
-                        <span class="mt-section-bar"></span>
-                        <h2 class="font-display font-bold text-base sm:text-lg">
-                            Chapitres traduits
-                            <span class="ml-1.5 px-2 py-0.5 rounded-full text-xs font-mono-num bg-base-300 text-base-content/75">{{ translated_chapters|length }}</span>
-                        </h2>
+            <!-- 1. CHAPTERS SECTION (Top priority right below the hero!) -->
+            <section class="space-y-4">
+                <div class="flex items-center justify-between gap-3">
+                    <h2 class="font-display text-xl sm:text-2xl font-extrabold tracking-tight">Chapitres</h2>
+                    <div class="flex items-center gap-3">
+                        {% if unified_overview and unified_overview.chapters %}
+                        <span class="text-xs sm:text-sm font-mono-num text-base-content/55">
+                            Publiés : <strong class="text-base-content">{{ unified_overview.chapters|length }}</strong>
+                        </span>
+                        {% endif %}
+                        <form action="{% url 'tracker:series_sync_now' user_series.series.slug %}" method="post">
+                            {% csrf_token %}
+                            <button type="submit"
+                                    title="Vérifier les nouveaux chapitres disponibles"
+                                    class="btn btn-xs sm:btn-sm btn-ghost border border-base-content/10 rounded-full text-xs gap-1">
+                                ↻ Actualiser
+                            </button>
+                        </form>
                     </div>
+                </div>
 
-                    {% if translated_chapters %}
+                {% if unified_overview and unified_overview.chapters %}
+                    <!-- Subtle Early-Access Bridge Callout (only when both FR & EN ahead exist) -->
+                    {% if unified_overview.has_early_access_ahead %}
+                    <div class="rounded-2xl bg-primary/10 border border-primary/25 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span>
+                            <strong class="text-primary">{{ unified_overview.early_access_chapters|length }} chapitre{{ unified_overview.early_access_chapters|length|pluralize }} traduit{{ unified_overview.early_access_chapters|length|pluralize }} en avance</strong>
+                            au-delà du Ch. {{ unified_overview.latest_fr_chapter|format_chapter }} VF.
+                        </span>
+                        <div class="flex items-center gap-1">
+                            <button type="button" data-tier-filter="all" onclick="filterUnifiedTier('all', this)" class="tier-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-primary text-white cursor-pointer">Tous</button>
+                            <button type="button" data-tier-filter="fr_direct" onclick="filterUnifiedTier('fr_direct', this)" class="tier-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-base-300/70 text-base-content/75 hover:text-base-content cursor-pointer">VF</button>
+                            <button type="button" data-tier-filter="early_access" onclick="filterUnifiedTier('early_access', this)" class="tier-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-base-300/70 text-base-content/75 hover:text-base-content cursor-pointer">Traduit en avance</button>
+                        </div>
+                    </div>
+                    {% endif %}
+
+                    <!-- Full-Width Rounded Search Bar + Compact Sort Icon -->
                     <div class="flex items-center gap-2">
-                        <input type="search"
-                               id="series-ch-search"
-                               oninput="filterSeriesChapters(this.value)"
-                               placeholder="Filtrer un chapitre…"
-                               class="input input-bordered input-xs sm:input-sm h-8 w-36 sm:w-48 rounded-full bg-base-200/80 border-base-content/10 text-xs" />
+                        <div class="relative flex-1">
+                            <svg class="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-base-content/40 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                            </svg>
+                            <input type="search"
+                                   id="unified-ch-search"
+                                   oninput="applyUnifiedChapterFilters()"
+                                   placeholder="Rechercher un chapitre…"
+                                   class="input input-bordered w-full h-11 pl-11 rounded-full bg-base-100/80 border-base-content/10 focus:border-primary text-sm" />
+                        </div>
                         <button type="button"
-                                id="btn-sort-chapters"
-                                onclick="reverseSeriesChapters()"
-                                class="btn btn-xs sm:btn-sm btn-ghost border border-base-content/10 rounded-full text-xs"
-                                title="Inverser l'ordre des chapitres">
-                            ⇅ Ordre
+                                id="btn-sort-unified"
+                                onclick="reverseUnifiedChapters()"
+                                title="Inverser l'ordre (récent / ancien)"
+                                aria-label="Inverser l'ordre des chapitres"
+                                class="w-11 h-11 rounded-full bg-base-100/80 hover:bg-base-300 border border-base-content/10 flex items-center justify-center text-base-content/75 hover:text-base-content transition-colors shrink-0 cursor-pointer">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"></path>
+                            </svg>
                         </button>
                     </div>
-                    {% endif %}
-                </div>
 
-                {% if translated_chapters %}
-                <div id="series-chapters-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
-                    {% for ch in translated_chapters %}
-                    <a href="{% url 'translator:reader' ch.id %}"
-                       data-chapter-search="{{ ch.title|lower }} {{ ch.chapter_number|default:'' }}"
-                       class="series-ch-card group flex items-center gap-3 p-2.5 rounded-xl bg-base-200/60 hover:bg-base-300/80 border border-base-content/8 hover:border-primary/40 transition-all">
-                        <div class="relative w-14 h-20 rounded-lg overflow-hidden bg-base-300 shrink-0 ring-1 ring-base-content/10 flex items-center justify-center">
-                            {% if user_series.series.cover_url %}
-                            <img src="{{ user_series.series.cover_url }}" alt="" class="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300" loading="lazy" />
-                            <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
-                            {% endif %}
-                            <span class="relative z-10 font-mono-num font-extrabold text-sm text-white drop-shadow">
-                                {% if ch.chapter_number %}{{ ch.chapter_number|format_chapter }}{% else %}#{% endif %}
-                            </span>
-                        </div>
-                        <div class="min-w-0 flex-1 space-y-1">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="font-display font-bold text-sm truncate group-hover:text-primary transition-colors">
-                                    {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:28 }}{% endif %}
+                    <!-- Bounded 3-Column Scrollable Chapter Grid (max-h 540px so 150+ chapters never drown the page) -->
+                    <div id="unified-chapters-grid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 max-h-[540px] overflow-y-auto pr-1">
+                        {% for uch in unified_overview.chapters %}
+                        <a href="{% if not uch.is_locked %}{% url 'read_chapter_slug' user_series.series.slug uch.formatted_number %}{% else %}#{% endif %}"
+                           title="{{ uch.badge_label }}"
+                           data-unified-search="{{ uch.formatted_number }} {{ uch.primary_release.title|lower }} {{ uch.badge_label|lower }}"
+                           data-unified-tier="{{ uch.tier }}"
+                           class="unified-ch-card group flex items-center gap-3 p-2.5 rounded-2xl border transition-all {% if uch.is_locked %}bg-base-100/25 border-base-content/5 opacity-45 pointer-events-none{% elif uch.is_read %}bg-base-100/35 border-base-content/5 opacity-55 hover:opacity-100 hover:border-base-content/20{% else %}bg-base-100 border-base-content/15 hover:border-primary/60 shadow-sm{% endif %}">
+                            <!-- Lightweight Lazy Thumbnail -->
+                            <div class="relative w-14 h-14 rounded-xl overflow-hidden bg-base-300 shrink-0 ring-1 ring-base-content/10">
+                                {% if uch.primary_release.preview_image_url %}
+                                <img src="{{ uch.primary_release.preview_image_url }}"
+                                     alt=""
+                                     width="56"
+                                     height="56"
+                                     loading="lazy"
+                                     decoding="async"
+                                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 {% if uch.is_read %}grayscale-[45%]{% endif %}" />
+                                {% elif user_series.series.cover_url %}
+                                <img src="{{ user_series.series.cover_url }}"
+                                     alt=""
+                                     width="56"
+                                     height="56"
+                                     loading="lazy"
+                                     decoding="async"
+                                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 {% if uch.is_read %}grayscale-[45%] opacity-75{% endif %}" />
+                                <div class="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent"></div>
+                                <span class="absolute bottom-1 inset-x-0 text-center font-mono-num font-extrabold text-[11px] text-white drop-shadow leading-none">
+                                    {{ uch.formatted_number }}
                                 </span>
-                                {% if ch.marked_as_read %}
-                                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-400 shrink-0">Lu ✓</span>
+                                {% else %}
+                                <div class="w-full h-full flex items-center justify-center font-mono-num font-bold text-xs text-base-content/60">
+                                    {{ uch.formatted_number }}
+                                </div>
                                 {% endif %}
                             </div>
-                            <p class="text-[11px] text-base-content/55 truncate">{{ ch.source_site|default:"Traduction" }} · {{ ch.pages_count }} planches</p>
-                            <div class="flex items-center gap-2 text-[10px] text-base-content/45">
-                                <span class="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono-num font-bold uppercase">{{ ch.source_lang }} → {{ ch.target_lang }}</span>
-                                <span>{{ ch.last_opened_at|date:"d/m/Y" }}</span>
+
+                            <!-- Chapter Text Block -->
+                            <div class="min-w-0 flex-1 flex flex-col justify-between gap-1.5">
+                                <div class="space-y-0.5">
+                                    <div class="flex items-center justify-between gap-1.5">
+                                        <span class="font-display font-bold text-sm group-hover:text-primary transition-colors truncate {% if not uch.is_read and not uch.is_locked %}text-base-content{% else %}text-base-content/65{% endif %}">
+                                            Chapitre {{ uch.formatted_number }}
+                                        </span>
+                                        {% if uch.is_locked %}
+                                        <span class="px-1.5 py-0.5 rounded-md text-[9px] font-mono-num font-semibold bg-base-300 text-base-content/70 shrink-0" title="Bientôt disponible">
+                                            🔒{% if uch.primary_release.unlock_at %} {{ uch.primary_release.unlock_at|time:"H:i" }}{% endif %}
+                                        </span>
+                                        {% elif uch.is_new and not uch.is_read %}
+                                        <span class="px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-primary text-white shrink-0">Nouveau</span>
+                                        {% elif uch.is_read %}
+                                        <span class="text-[11px] font-bold text-emerald-400 shrink-0" title="Chapitre lu">✓</span>
+                                        {% endif %}
+                                    </div>
+                                    {% if uch.primary_release.title %}
+                                    <p class="text-[11px] text-base-content/55 truncate">{{ uch.primary_release.title }}</p>
+                                    {% endif %}
+                                </div>
+
+                                <div class="flex items-center justify-between gap-1.5 text-[11px] text-base-content/45">
+                                    <span class="font-mono-num truncate">
+                                        {% if uch.is_new and uch.effective_date %}{{ uch.effective_date|date:"d/m/Y" }}{% elif uch.effective_date %}{{ uch.effective_date|chapter_date_label }}{% endif %}
+                                    </span>
+                                    {% if uch.is_direct_fr %}
+                                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-400 shrink-0">VF</span>
+                                    {% elif uch.tier == 'early_access' %}
+                                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-primary/15 text-primary shrink-0">Traduit en avance</span>
+                                    {% else %}
+                                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-primary/15 text-primary shrink-0">Traduit</span>
+                                    {% endif %}
+                                </div>
                             </div>
-                        </div>
-                    </a>
-                    {% endfor %}
-                </div>
-                <script>
-                    function filterSeriesChapters(q) {
-                        const needle = (q || '').trim().toLowerCase();
-                        document.querySelectorAll('.series-ch-card').forEach((el) => {
-                            const hay = el.dataset.chapterSearch || '';
-                            el.classList.toggle('hidden', needle && !hay.includes(needle));
-                        });
-                    }
-                    function reverseSeriesChapters() {
-                        const grid = document.getElementById('series-chapters-grid');
-                        if (!grid) return;
-                        Array.from(grid.children).reverse().forEach((child) => grid.appendChild(child));
-                    }
-                </script>
+                        </a>
+                        {% endfor %}
+                    </div>
+
+                    <script>
+                        let _activeUnifiedTier = 'all';
+                        function filterUnifiedTier(tier, btn) {
+                            _activeUnifiedTier = tier;
+                            document.querySelectorAll('.tier-pill').forEach((el) => {
+                                const on = el === btn;
+                                el.className = on
+                                    ? 'tier-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-primary text-white cursor-pointer'
+                                    : 'tier-pill px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-base-300/70 text-base-content/75 hover:text-base-content cursor-pointer';
+                            });
+                            applyUnifiedChapterFilters();
+                        }
+                        function applyUnifiedChapterFilters() {
+                            const needle = (document.getElementById('unified-ch-search')?.value || '').trim().toLowerCase();
+                            document.querySelectorAll('.unified-ch-card').forEach((el) => {
+                                const matchesText = !needle || (el.dataset.unifiedSearch || '').includes(needle);
+                                const matchesTier = _activeUnifiedTier === 'all' || el.dataset.unifiedTier === _activeUnifiedTier;
+                                el.classList.toggle('hidden', !(matchesText && matchesTier));
+                            });
+                        }
+                        function reverseUnifiedChapters() {
+                            const grid = document.getElementById('unified-chapters-grid');
+                            if (!grid) return;
+                            Array.from(grid.children).reverse().forEach((child) => grid.appendChild(child));
+                        }
+                    </script>
                 {% else %}
-                <div class="rounded-xl bg-base-200/40 border border-dashed border-base-content/15 p-6 text-center space-y-2">
-                    <p class="text-sm text-base-content/65">Aucun chapitre traduit lié à cette série pour le moment.</p>
-                    <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}" class="btn btn-xs sm:btn-sm btn-primary rounded-full px-4">
-                        Traduire un chapitre maintenant
-                    </a>
+                    <div class="rounded-2xl bg-base-100/50 border border-dashed border-base-content/15 p-8 text-center space-y-3">
+                        <p class="text-sm font-medium text-base-content/75">Aucun chapitre disponible pour cette série pour le moment.</p>
+                        <p class="text-xs text-base-content/50">Cliquez sur « Détecter les chapitres » pour vérifier les sorties ou collez votre propre lien dans le Traducteur.</p>
+                        <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+                            <form action="{% url 'tracker:series_sync_now' user_series.series.slug %}" method="post">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-primary rounded-full px-5">↻ Détecter les chapitres</button>
+                            </form>
+                            <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}" class="btn btn-sm btn-ghost border border-base-content/10 rounded-full px-4">
+                                Traduire un lien externe
+                            </a>
+                        </div>
+                    </div>
+                {% endif %}
+            </section>
+
+            <!-- 2. DESCRIPTION & METADATA (Deferred cleanly below Chapters, open typographic layout) -->
+            <section class="space-y-5 pt-4 border-t border-base-content/8">
+                {% if user_series.series.synopsis %}
+                <div class="space-y-2">
+                    <h3 class="font-display font-bold text-lg">Description</h3>
+                    <p id="series-synopsis-text" class="whitespace-pre-line text-sm text-base-content/75 leading-relaxed line-clamp-4">
+                        {{ user_series.series.synopsis }}
+                    </p>
+                    {% if user_series.series.synopsis|length > 260 %}
+                    <button type="button"
+                            onclick="const p=document.getElementById('series-synopsis-text'); const exp=p.classList.toggle('line-clamp-4'); this.textContent=exp?'Afficher plus':'Afficher moins';"
+                            class="text-xs font-semibold text-primary hover:underline cursor-pointer">
+                        Afficher plus
+                    </button>
+                    {% endif %}
                 </div>
                 {% endif %}
-            </div>
 
-            <div id="reading-history-card" class="mt-surface rounded-2xl overflow-hidden">
-                {% include 'tracker/partials/reading_history_card.html' %}
-            </div>
-        </div>
-
-        <!-- Right (4 cols): Progression + Add Chapter + Infos -->
-        <div class="lg:col-span-4 space-y-5">
-            <div id="progression-card" class="mt-surface rounded-2xl overflow-hidden border-l-4 border-l-primary">
-                {% include 'tracker/partials/progression_card.html' %}
-            </div>
-
-            <div id="add-chapter-card" class="mt-surface rounded-2xl overflow-hidden">
-                {% include 'tracker/partials/add_chapter_card.html' %}
-            </div>
-
-            <div class="mt-surface rounded-2xl p-5 space-y-3">
-                <h3 class="font-display font-bold text-base">Informations</h3>
-                <dl class="divide-y divide-base-content/8 text-sm">
-                    <div class="py-2.5 flex justify-between gap-2">
-                        <dt class="text-base-content/55">Format</dt>
-                        <dd class="font-medium">{{ user_series.series.get_series_type_display }}</dd>
-                    </div>
-                    <div class="py-2.5 flex justify-between gap-2">
-                        <dt class="text-base-content/55">Auteur</dt>
-                        <dd class="font-medium truncate max-w-[180px]">{{ user_series.series.author|default:"—" }}</dd>
-                    </div>
-                    <div class="py-2.5 flex justify-between gap-2">
-                        <dt class="text-base-content/55">Ajoutée le</dt>
-                        <dd class="font-mono-num">{{ user_series.added_at|date:"d/m/Y" }}</dd>
-                    </div>
-                    <div class="py-2.5 flex justify-between gap-2">
-                        <dt class="text-base-content/55">Entrées journal</dt>
-                        <dd class="font-mono-num font-bold text-primary">{{ user_series.total_chapters_read }}</dd>
-                    </div>
-                    {% if user_series.source_url_template %}
-                    <div class="py-2.5 space-y-1">
-                        <dt class="text-base-content/55 text-xs">Pont Traducteur actif</dt>
-                        <dd class="font-mono-num text-[11px] text-emerald-400 break-all">{{ user_series.source_url_template }}</dd>
+                <!-- Compact Metadata Sub-grid -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-1">
+                    {% if user_series.series.genres.exists %}
+                    <div class="space-y-2">
+                        <p class="text-xs font-semibold uppercase tracking-wider text-base-content/50">Genres</p>
+                        <div class="flex flex-wrap gap-1.5">
+                            {% for genre in user_series.series.genres.all %}
+                            <span class="px-2.5 py-1 rounded-lg text-xs font-medium bg-base-100 border border-base-content/10 text-base-content/80">
+                                {{ genre.name }}
+                            </span>
+                            {% endfor %}
+                        </div>
                     </div>
                     {% endif %}
-                </dl>
-            </div>
+
+                    <div class="space-y-2">
+                        <p class="text-xs font-semibold uppercase tracking-wider text-base-content/50">Informations</p>
+                        <div class="flex flex-wrap gap-1.5 text-xs">
+                            <span class="px-2.5 py-1 rounded-lg bg-base-100 border border-base-content/10 text-base-content/80">
+                                {{ user_series.series.get_series_type_display }}
+                            </span>
+                            {% if user_series.series.author %}
+                            <span class="px-2.5 py-1 rounded-lg bg-base-100 border border-base-content/10 text-base-content/80">
+                                {{ user_series.series.author }}
+                            </span>
+                            {% endif %}
+                            <span class="px-2.5 py-1 rounded-lg bg-base-100 border border-base-content/10 text-base-content/60 font-mono-num">
+                                Ajoutée le {{ user_series.added_at|date:"d/m/Y" }}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                {% if user_series.notes %}
+                <div class="rounded-2xl bg-base-100/70 border border-base-content/8 p-4 space-y-1.5">
+                    <p class="text-xs font-semibold uppercase tracking-wider text-base-content/50">Mes notes</p>
+                    <p class="whitespace-pre-wrap text-sm text-base-content/80 leading-relaxed">{{ user_series.notes }}</p>
+                </div>
+                {% endif %}
+            </section>
+
+            <!-- 3. PROGRESSIVE DISCLOSURE: History & Translated Archive (Collapsed by default, zero clutter!) -->
+            <section class="space-y-3 pt-2 border-t border-base-content/8">
+                {% if translated_chapters %}
+                <details class="mt-surface rounded-2xl overflow-hidden group">
+                    <summary class="px-5 py-3.5 flex items-center justify-between cursor-pointer select-none text-sm font-display font-bold hover:bg-base-content/5 transition-colors">
+                        <span class="flex items-center gap-2">
+                            <span>Chapitres déjà ouverts dans le lecteur</span>
+                            <span class="px-2 py-0.5 rounded-full text-xs font-mono-num bg-base-300 text-base-content/75">{{ translated_chapters|length }}</span>
+                        </span>
+                        <span class="text-xs text-base-content/50 group-open:rotate-180 transition-transform">▾</span>
+                    </summary>
+                    <div class="px-5 pb-5 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto">
+                        {% for ch in translated_chapters %}
+                        <a href="{% url 'translator:reader' ch.id %}"
+                           class="flex items-center justify-between gap-3 p-3 rounded-xl bg-base-200/60 hover:bg-base-300/80 border border-base-content/8 transition-colors">
+                            <div class="min-w-0">
+                                <p class="font-display font-bold text-xs sm:text-sm truncate">
+                                    {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:28 }}{% endif %}
+                                </p>
+                                <p class="text-[11px] text-base-content/50 truncate">{{ ch.source_site|default:"Lecteur" }} · {{ ch.last_opened_at|date:"d/m/Y" }}</p>
+                            </div>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono-num font-bold uppercase bg-primary/15 text-primary shrink-0">
+                                {{ ch.source_lang }} → {{ ch.target_lang }}
+                            </span>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </details>
+                {% endif %}
+
+                <details class="mt-surface rounded-2xl overflow-hidden group">
+                    <summary class="px-5 py-3.5 flex items-center justify-between cursor-pointer select-none text-sm font-display font-bold hover:bg-base-content/5 transition-colors">
+                        <span class="flex items-center gap-2">
+                            <span>Journal de lecture</span>
+                            <span class="px-2 py-0.5 rounded-full text-xs font-mono-num bg-base-300 text-base-content/75">{{ user_series.total_chapters_read }}</span>
+                        </span>
+                        <span class="text-xs text-base-content/50 group-open:rotate-180 transition-transform">▾</span>
+                    </summary>
+                    <div id="reading-history-card" class="border-t border-base-content/8">
+                        {% include 'tracker/partials/reading_history_card.html' %}
+                    </div>
+                </details>
+            </section>
         </div>
+
+        <!-- RIGHT SIDEBAR RAIL (4 cols — 2 calm, structured cards: Tracking + Sources) -->
+        <aside class="lg:col-span-4 space-y-5">
+
+            <!-- CARD 1: MON SUIVI (Progression + Status/Score + Collapsed Manual Chapter Add) -->
+            <div class="mt-surface rounded-2xl overflow-hidden divide-y divide-base-content/8">
+                <div id="progression-card">
+                    {% include 'tracker/partials/progression_card.html' %}
+                </div>
+
+                <div class="p-5">
+                    {% include 'tracker/partials/series_quick_meta.html' %}
+                </div>
+
+                <details class="group">
+                    <summary class="px-5 py-3 flex items-center justify-between cursor-pointer select-none text-xs font-semibold text-base-content/65 hover:text-base-content transition-colors">
+                        <span>+ Enregistrer un chapitre manuellement</span>
+                        <span class="group-open:rotate-180 transition-transform">▾</span>
+                    </summary>
+                    <div id="add-chapter-card" class="border-t border-base-content/8">
+                        {% include 'tracker/partials/add_chapter_card.html' %}
+                    </div>
+                </details>
+            </div>
+
+            <!-- CARD 2: LIEN EXTERNE & TRADUCTION PERSONNALISÉE -->
+            <div class="mt-surface rounded-2xl p-5 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                    <h3 class="font-display font-bold text-sm uppercase tracking-wider text-base-content/70">Lien externe</h3>
+                    <form action="{% url 'tracker:series_sync_now' user_series.series.slug %}" method="post">
+                        {% csrf_token %}
+                        <button type="submit" class="text-xs font-semibold text-primary hover:underline cursor-pointer">↻ Vérifier les sorties</button>
+                    </form>
+                </div>
+                <p class="text-xs text-base-content/60 leading-relaxed">
+                    Vous avez un lien personnel pour un chapitre non listé ? Ouvrez-le directement dans le lecteur MangaTrack.
+                </p>
+                <a href="{% url 'translator:home' %}?series_id={{ user_series.series.id }}"
+                   class="btn btn-sm btn-outline border-base-content/15 hover:btn-primary w-full rounded-xl text-xs">
+                    Traduire / lire un lien externe →
+                </a>
+            </div>
+        </aside>
     </div>
 </div>
 {% endblock %}

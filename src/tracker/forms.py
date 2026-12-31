@@ -153,12 +153,23 @@ class NotificationPreferenceForm(forms.ModelForm):
     """Formulaire de préférences de notification"""
     class Meta:
         model = NotificationPreference
-        fields = ['email_enabled', 'in_app_enabled']
+        fields = [
+            'email_enabled',
+            'in_app_enabled',
+            'notify_fr_releases',
+            'notify_early_access_releases',
+        ]
         widgets = {
             'email_enabled': forms.CheckboxInput(attrs={
                 'class': 'checkbox checkbox-primary'
             }),
             'in_app_enabled': forms.CheckboxInput(attrs={
+                'class': 'checkbox checkbox-primary'
+            }),
+            'notify_fr_releases': forms.CheckboxInput(attrs={
+                'class': 'checkbox checkbox-primary'
+            }),
+            'notify_early_access_releases': forms.CheckboxInput(attrs={
                 'class': 'checkbox checkbox-primary'
             }),
         }

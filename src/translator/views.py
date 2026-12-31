@@ -10,12 +10,21 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from tracker.models import ReadingEntry, UserSeries, format_chapter_value
+from tracker.models import (
+    ChapterRelease,
+    ReadingEntry,
+    Series,
+    TranslationUsageEvent,
+    UserSeries,
+    format_chapter_value,
+)
+from tracker.unified_chapters import build_unified_overviews_for_series_ids
 from .library_sync import record_chapter_progress, resolve_or_create_user_series, url_series_key
 from .models import TranslatedChapter
 from .worker_auth import build_translator_token, build_worker_headers
@@ -353,6 +362,12 @@ def translator_reader(request, history_id):
         'translatorPublicUrl': public_worker,
         'translatorAuthToken': worker_token,
         'readerConcurrency': reader_concurrency,
+        'readMode': 'translated',
+        'sourceName': chapter.source_site or '',
+        'sourceLanguage': chapter.source_lang,
+        'prevReaderUrl': None,
+        'nextReaderUrl': None,
+        'bridgeInfo': {'isBridge': False},
         'chapterMeta': {
             'historyId': chapter.id,
             'sourceUrl': chapter.source_url,
@@ -366,6 +381,7 @@ def translator_reader(request, history_id):
         },
         'urls': {
             'extract': reverse('translator:api_extract'),
+            'proxyImage': f'{public_worker}/api/sources/proxy-image' if public_worker else reverse('translator:api_proxy_image'),
             'scanPage': f'{public_worker}/api/scan-page' if public_worker else reverse('translator:api_scan_page'),
             'translateChapter': f'{public_worker}/api/translate-chapter' if public_worker else reverse('translator:api_translate_chapter'),
             'renderPage': f'{public_worker}/api/render-page' if public_worker else reverse('translator:api_render_page'),
@@ -381,6 +397,11 @@ def translator_reader(request, history_id):
             'chapter': chapter,
             'user_series': user_series,
             'series_chapters': series_chapters,
+            'unified_chapters': [],
+            'alternate_releases': [],
+            'read_mode': 'translated',
+            'active_release': None,
+            'bridge_info': {'isBridge': False},
             'series_synopsis': series_synopsis,
             'series_genres': series_genres,
             'chapter_num_display': format_chapter_value(chapter.chapter_number) if chapter.chapter_number is not None else '',
@@ -391,6 +412,283 @@ def translator_reader(request, history_id):
             'reader_config': reader_config,
         },
     )
+
+
+def _chapter_reader_url(series_slug: str, chapter_number, *, source_key: str = '') -> str:
+    url = reverse(
+        'read_chapter_slug',
+        kwargs={
+            'series_slug': series_slug,
+            'chapter_num': format_chapter_value(chapter_number),
+        },
+    )
+    if source_key:
+        return f"{url}?source={source_key}"
+    return url
+
+
+def _render_chapter_release(request, release: ChapterRelease):
+    """Rendu unifié du lecteur hybride pour un `ChapterRelease` donné."""
+    if release.is_effectively_locked:
+        messages.warning(
+            request,
+            f"Le chapitre {release.formatted_number} n'est pas encore débloqué pour la lecture.",
+        )
+        return redirect('tracker:series_detail', slug=release.source_link.series.slug)
+
+    series = release.source_link.series
+    source = release.source_link.source
+    force_translate = request.GET.get('translate') == '1'
+    read_mode = 'direct' if (source.is_french and not force_translate) else 'translated'
+
+    # Rattachement & synchronisation de la progression personnelle (isolation stricte request.user)
+    user_series, _ = UserSeries.objects.get_or_create(
+        user=request.user,
+        series=series,
+        defaults={'status': 'en_cours'},
+    )
+    record_chapter_progress(user_series, release.chapter_number)
+
+    source_lang = (source.language or 'en').lower()[:10]
+    target_lang = 'fr' if read_mode == 'direct' else (user_series.preferred_target_lang or 'fr')
+    ch_title = f"{series.title} — Chapitre {release.formatted_number}"
+    if release.title:
+        ch_title = f"{ch_title} : {release.title}"[:255]
+
+    chapter, _ = TranslatedChapter.objects.update_or_create(
+        user=request.user,
+        source_mode='url',
+        source_url=release.chapter_url,
+        defaults={
+            'series': series,
+            'source_site': 'VF' if read_mode == 'direct' else 'Traduction',
+            'title': ch_title,
+            'chapter_number': release.chapter_number,
+            'source_lang': source_lang if source_lang in dict(TranslatedChapter.SOURCE_LANG_CHOICES) else 'auto',
+            'target_lang': target_lang if target_lang in dict(TranslatedChapter.TARGET_LANG_CHOICES) else 'fr',
+            'marked_as_read': True,
+        },
+    )
+
+    # Fondation silencieuse de suivi quotidien (zéro blocage, zéro affichage UI pendant le dev)
+    if read_mode == 'translated':
+        today = timezone.localdate()
+        already_logged = TranslationUsageEvent.objects.filter(
+            user=request.user,
+            series=series,
+            chapter_number=release.chapter_number,
+            usage_date=today,
+        ).exists()
+        if not already_logged:
+            TranslationUsageEvent.objects.create(
+                user=request.user,
+                series=series,
+                chapter_number=release.chapter_number,
+                source_key=source.key,
+                source_url=release.chapter_url,
+                usage_date=today,
+            )
+
+    last_entry = user_series.reading_entries.order_by('-chapter_number').first()
+    last_read = last_entry.chapter_number if last_entry else Decimal('0')
+    overview = build_unified_overviews_for_series_ids(
+        [series.id],
+        last_read_by_series={series.id: last_read},
+    ).get(series.id)
+
+    current_unified = overview.get_chapter(release.chapter_number) if overview else None
+    prev_u, next_u = overview.get_neighbors(release.chapter_number) if overview else (None, None)
+    prev_reader_url = (
+        _chapter_reader_url(series.slug, prev_u.chapter_number)
+        if prev_u
+        else None
+    )
+    next_reader_url = (
+        _chapter_reader_url(series.slug, next_u.chapter_number)
+        if next_u
+        else None
+    )
+
+    is_bridge = bool(
+        overview
+        and read_mode == 'direct'
+        and overview.is_fr_to_translated_bridge(current_unified, next_u)
+    )
+    bridge_info = {
+        'isBridge': is_bridge,
+        'currentChapterNumber': release.formatted_number,
+        'nextChapterNumber': next_u.formatted_number if next_u else '',
+        'nextReaderUrl': next_reader_url or '',
+        'aheadCount': len(overview.early_access_chapters) if overview else 0,
+    }
+
+    alternate_releases = []
+    if current_unified:
+        for rel in [current_unified.primary_release, *current_unified.alternate_releases]:
+            if rel.id != release.id and not rel.is_locked:
+                alternate_releases.append(rel)
+
+    series_synopsis = (series.synopsis or '').strip()[:380]
+    series_genres = ', '.join(series.genres.values_list('name', flat=True)[:6])
+    cached_extract = cache.get(f"mt_extract:{chapter.id}")
+    skip_free = request.GET.get('skip_free', '0') == '1'
+    public_worker = getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/')
+    worker_token = build_translator_token(subject=f"u{request.user.id}") if public_worker else ''
+    default_conc = 2 if public_worker else (2 if os.getenv('VERCEL') else 4)
+    try:
+        reader_concurrency = max(1, min(6, int(os.getenv('READER_CONCURRENCY', default_conc))))
+    except ValueError:
+        reader_concurrency = default_conc
+
+    reader_config = {
+        'translatorPublicUrl': public_worker,
+        'translatorAuthToken': worker_token,
+        'readerConcurrency': reader_concurrency,
+        'readMode': read_mode,
+        'sourceLanguage': source.language,
+        'prevReaderUrl': prev_reader_url,
+        'nextReaderUrl': next_reader_url,
+        'bridgeInfo': bridge_info,
+        'chapterMeta': {
+            'historyId': chapter.id,
+            'sourceUrl': release.chapter_url,
+            'title': ch_title,
+            'sourceLang': chapter.source_lang,
+            'targetLang': chapter.target_lang,
+            'seriesId': str(series.id),
+            'seriesSynopsis': series_synopsis,
+            'seriesGenres': series_genres,
+            'skipFreeText': skip_free,
+        },
+        'urls': {
+            'extract': reverse('translator:api_extract'),
+            'proxyImage': f'{public_worker}/api/sources/proxy-image' if public_worker else reverse('translator:api_proxy_image'),
+            'scanPage': f'{public_worker}/api/scan-page' if public_worker else reverse('translator:api_scan_page'),
+            'translateChapter': f'{public_worker}/api/translate-chapter' if public_worker else reverse('translator:api_translate_chapter'),
+            'renderPage': f'{public_worker}/api/render-page' if public_worker else reverse('translator:api_render_page'),
+            'translatePage': f'{public_worker}/api/translate-page' if public_worker else reverse('translator:api_translate_page'),
+            'useDirectWorker': bool(public_worker),
+        },
+    }
+
+    return render(
+        request,
+        'translator/reader.html',
+        {
+            'chapter': chapter,
+            'user_series': user_series,
+            'series_chapters': [],
+            'unified_chapters': overview.chapters[:150] if overview else [],
+            'alternate_releases': alternate_releases,
+            'read_mode': read_mode,
+            'active_release': release,
+            'bridge_info': bridge_info,
+            'series_synopsis': series_synopsis,
+            'series_genres': series_genres,
+            'chapter_num_display': release.formatted_number,
+            'cached_extract': cached_extract,
+            'skip_free': skip_free,
+            'reader_concurrency': reader_concurrency,
+            'translator_public_url': public_worker,
+            'reader_config': reader_config,
+        },
+    )
+
+
+@login_required
+def read_chapter_by_slug(request, series_slug, chapter_num):
+    """
+    URL lisible et explicite du lecteur : `/read/<series_slug>/chapitre-<num>/`
+    Sélectionne automatiquement la source FR (AniVerse) si disponible, sinon la source EN (Asura Scans),
+    ou la source explicitement demandée via `?source=<key>`.
+    """
+    series = get_object_or_404(Series, slug=series_slug)
+    try:
+        ch_dec = Decimal(str(chapter_num).strip())
+    except (InvalidOperation, ValueError):
+        messages.error(request, "Numéro de chapitre invalide.")
+        return redirect('tracker:series_detail', slug=series.slug)
+
+    qs = (
+        ChapterRelease.objects.filter(
+            source_link__series=series,
+            chapter_number=ch_dec,
+            source_link__source__is_enabled=True,
+        )
+        .select_related('source_link', 'source_link__source', 'source_link__series')
+        .prefetch_related('source_link__series__genres')
+    )
+    preferred_source = (request.GET.get('source') or '').strip().lower()
+    release = None
+    if preferred_source:
+        release = qs.filter(source_link__source__key=preferred_source).first()
+
+    if release is None:
+        candidates = list(qs)
+        if not candidates:
+            messages.warning(request, f"Le chapitre {chapter_num} n'est pas encore disponible pour {series.title}.")
+            return redirect('tracker:series_detail', slug=series.slug)
+        candidates.sort(
+            key=lambda r: (
+                1 if r.is_effectively_locked else 0,
+                0 if r.source_link.source.is_french else 1,
+                int(r.source_link.source.priority),
+            )
+        )
+        release = candidates[0]
+
+    return _render_chapter_release(request, release)
+
+
+@login_required
+def read_chapter_release(request, release_id):
+    """Route par ID conservée pour rétrocompatibilité (redirige proprement vers `/read/<slug>/chapitre-<num>/`)."""
+    release = get_object_or_404(
+        ChapterRelease.objects.select_related(
+            'source_link',
+            'source_link__source',
+            'source_link__series',
+        ).prefetch_related('source_link__series__genres'),
+        id=release_id,
+    )
+    target = _chapter_reader_url(
+        release.source_link.series.slug,
+        release.chapter_number,
+        source_key=release.source_link.source.key if request.GET.get('source') else '',
+    )
+    if request.GET.get('translate') == '1':
+        sep = '&' if '?' in target else '?'
+        target = f"{target}{sep}translate=1"
+    return redirect(target)
+
+
+@login_required
+@require_GET
+def api_proxy_source_image(request):
+    """Proxy léger (RAM uniquement) vers `/api/sources/proxy-image` du worker pour la lecture directe FR."""
+    img_url = (request.GET.get('url') or '').strip()
+    referer = (request.GET.get('referer') or '').strip()
+    if not img_url:
+        return HttpResponse(status=400)
+
+    headers = build_worker_headers(subject=f"u{request.user.id}")
+    timeout = _worker_timeout(30.0)
+    params = {'url': img_url}
+    if referer:
+        params['referer'] = referer
+
+    try:
+        with _borrow_worker_client(timeout) as client:
+            resp = client.get(_worker_url('/api/sources/proxy-image'), params=params, headers=headers, timeout=timeout)
+    except httpx.HTTPError:
+        return HttpResponse(status=502)
+
+    if resp.status_code >= 400:
+        return HttpResponse(status=resp.status_code)
+
+    out = HttpResponse(resp.content, content_type=resp.headers.get('content-type', 'image/jpeg'))
+    out['Cache-Control'] = 'private, max-age=3600'
+    return out
 
 
 @login_required

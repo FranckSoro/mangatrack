@@ -2,9 +2,11 @@ from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
+from translator import views as translator_views
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('read/<str:series_slug>/chapitre-<str:chapter_num>/', translator_views.read_chapter_by_slug, name='read_chapter_slug'),
     path('translator/', include('translator.urls')),
     path('', include('tracker.urls')),
 ]

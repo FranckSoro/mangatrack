@@ -24,6 +24,7 @@ from translator_service.extractor import (
     _safe_get,
     derive_parent_series_url,
     extract_series_metadata_from_url,
+    is_antibot_blocked_response,
     validate_public_url,
 )
 from translator_service.filters import filter_bubbles_for_quality
@@ -182,6 +183,22 @@ class SSRFAndRedirectSecurityTests(unittest.TestCase):
         self.assertEqual(meta["author"], "Kim Dragon")
         self.assertIn("Fantasy", meta["genres"])
         self.assertEqual(len(meta["alt_titles"]), 2)
+
+    def test_antibot_detection_ignores_passive_cloudflare_jsd_beacon(self):
+        passive_200_html = (
+            "<html><head><title>Mangas | Aniverse</title></head><body>"
+            "<script>var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc';</script>"
+            "</body></html>"
+        )
+        self.assertFalse(is_antibot_blocked_response(200, passive_200_html))
+        self.assertTrue(is_antibot_blocked_response(403, "<html>Forbidden</html>"))
+        self.assertTrue(is_antibot_blocked_response(503, "<html>Service Unavailable</html>"))
+        self.assertTrue(
+            is_antibot_blocked_response(
+                200,
+                "<html><head><title>Just a moment...</title></head><body>/cdn-cgi/challenge-platform/h/b/</body></html>",
+            )
+        )
 
 
 class WorkerAuthAndCorsTests(unittest.TestCase):

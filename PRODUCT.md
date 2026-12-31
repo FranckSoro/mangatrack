@@ -12,18 +12,24 @@
 
 ## Product Purpose
 
-MangaTrack combines two tightly integrated pillars:
+MangaTrack combines three tightly integrated pillars:
 1. **Personal Reading Tracker (`tracker`)**:
    - Import series in 1 click via AniList GraphQL or add manually
    - Track read chapters (including decimal chapters like `12.5`), favorites, status, and ratings (1-10)
-   - Resume reading immediately from the dashboard spotlight or library cards
-2. **Ephemeral Chapter Translator & Progressive Reader (`translator` + `translator_service`)**:
-   - Paste a chapter URL or import local pages to read in a fullscreen AniVerse-style Webtoon/Manga reader
-   - Real-time ONNX bubble detection, OCR, contextual LLM/MT translation, bubble cleaning, and comic typesetting
-   - Automatically syncs translated chapters with the user's MangaTrack library and reading progress
+   - Surface the 2 latest available chapters directly on library & dashboard cards with a 5-day `Nouveau` badge (and short date thereafter)
+   - Discover recent releases in the **Explorer (`/explore/`)** tab with 1-click follow & read
+2. **Seamless VF → Translated Ahead Bridge (`unified_chapters` + `source_sync`)**:
+   - Prioritize existing French (`VF`) chapters for instant zero-latency reading (RAM-proxied pages, zero image storage)
+   - Bridge directly into real-time translated chapters (`Traduit en avance`) as soon as a reader catches up to the latest VF release, without ever leaving MangaTrack
+   - Strictly white-label UI: end users see clean `VF`, `Traduit en avance`, `Traduit`, and `Nouveau` indicators rather than external third-party site names
+   - Differentiated notifications (VF releases vs early-access translated releases) with read-ahead deduplication
+3. **Hybrid Fullscreen Reader & Ephemeral Chapter Translator (`translator` + `translator_service`)**:
+   - Canonical chapter URLs (`/read/<series_slug>/chapitre-<num>/`) supporting both instant direct VF reading and real-time translated reading in Webtoon/Manga modes
+   - Real-time ONNX bubble detection, OCR, contextual translation, bubble cleaning, and comic typesetting
+   - Automatically syncs chapters with the user's MangaTrack library and reading progress
    - **Zero permanent image hosting**: no manga images are stored in PostgreSQL or S3
 
-**Core value proposition:** Read and track any manga or webtoon seamlessly in your language without ever losing your place.
+**Core value proposition:** Read VF chapters instantly, keep going ahead of French releases through seamless real-time translation, and track every series effortlessly in one place.
 
 ## Anti-references
 

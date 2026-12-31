@@ -5,6 +5,8 @@ const INITIAL_EXTRACT = JSON.parse(document.getElementById("mt-initial-extract")
 
 const TRANSLATOR_AUTH_TOKEN = READER_CONFIG.translatorAuthToken || "";
 const READER_CONCURRENCY = READER_CONFIG.readerConcurrency || 2;
+const READ_MODE = READER_CONFIG.readMode || "translated";
+const BRIDGE_INFO = READER_CONFIG.bridgeInfo || { isBridge: false };
 const CHAPTER_META = READER_CONFIG.chapterMeta || {};
 const URLS = READER_CONFIG.urls || {};
 
@@ -20,6 +22,8 @@ const state = {
     referer: null,
     nextChapterUrl: null,
     prevChapterUrl: null,
+    nextReaderUrl: READER_CONFIG.nextReaderUrl || null,
+    prevReaderUrl: READER_CONFIG.prevReaderUrl || null,
     chapterTitle: CHAPTER_META.title || "",
     sessionToken: 0,
     abortController: null,
@@ -355,12 +359,30 @@ function updateNeighborButtons() {
     const nextBtn = document.getElementById("btn-nav-next");
     const endNextBtn = document.getElementById("btn-end-next-chapter");
 
-    if (prevBtn) prevBtn.disabled = !state.prevChapterUrl;
-    if (nextBtn) nextBtn.disabled = !state.nextChapterUrl;
-    if (endNextBtn) endNextBtn.classList.toggle("hidden", !state.nextChapterUrl);
+    const hasPrev = Boolean(state.prevReaderUrl || state.prevChapterUrl);
+    const hasNext = Boolean(state.nextReaderUrl || state.nextChapterUrl);
+
+    if (prevBtn) prevBtn.disabled = !hasPrev;
+    if (nextBtn) nextBtn.disabled = !hasNext;
+    if (endNextBtn) endNextBtn.classList.toggle("hidden", !hasNext);
 }
 
 async function navigateToNeighbor(direction) {
+    // Bridge transition modal when crossing from last FR chapter to first Early Access translated chapter
+    if (direction === "next" && BRIDGE_INFO.isBridge) {
+        const modal = document.getElementById("bridge-transition-modal");
+        if (modal) {
+            modal.classList.remove("hidden");
+            return;
+        }
+    }
+
+    const directReaderUrl = direction === "next" ? state.nextReaderUrl : state.prevReaderUrl;
+    if (directReaderUrl) {
+        window.location.href = state.skipFreeText ? `${directReaderUrl}?skip_free=1` : directReaderUrl;
+        return;
+    }
+
     const targetUrl = direction === "next" ? state.nextChapterUrl : state.prevChapterUrl;
     if (!targetUrl) return;
 
@@ -407,6 +429,11 @@ function updateTranslateStatus() {
     const total = state.pages.length;
     const el = document.getElementById("top-translate-status");
     if (!el) return;
+    if (READ_MODE === "direct") {
+        el.className = "font-mono-num text-[10px] text-emerald-400 font-semibold whitespace-nowrap";
+        el.textContent = total && state.completed >= total ? "VF" : `${state.completed}/${total || "…"}`;
+        return;
+    }
     if (!total || state.completed < total) {
         el.className = "font-mono-num text-[10px] text-white/60 font-semibold whitespace-nowrap";
         el.textContent = "Chargement…";
@@ -931,6 +958,55 @@ async function runChapterPipeline(token) {
     flushOrderedPages(token);
 }
 
+async function runDirectImagePipeline(token) {
+    const proxyBase = URLS.proxyImage || "/translator/api/proxy-image/";
+    const useDirectWorker = Boolean(URLS.useDirectWorker && TRANSLATOR_AUTH_TOKEN);
+
+    async function loadOne(page) {
+        if (token !== state.sessionToken) return;
+        const params = new URLSearchParams({ url: page.url });
+        if (state.referer) params.set("referer", state.referer);
+        const fullProxyUrl = `${proxyBase}?${params.toString()}`;
+
+        const body = document.getElementById(`page-body-${page.index}`);
+        if (!body) return;
+
+        try {
+            let imgSrc = fullProxyUrl;
+            if (useDirectWorker) {
+                const resp = await fetch(fullProxyUrl, {
+                    headers: { "X-Translator-Token": TRANSLATOR_AUTH_TOKEN },
+                    signal: state.abortController?.signal,
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const blob = await resp.blob();
+                imgSrc = URL.createObjectURL(blob);
+            }
+            if (token !== state.sessionToken) return;
+
+            body.className = "w-full";
+            body.innerHTML = "";
+            const stage = document.createElement("div");
+            stage.className = "manga-page-stage";
+            const img = document.createElement("img");
+            img.src = imgSrc;
+            img.alt = `Planche ${page.index}`;
+            img.loading = page.index <= 3 ? "eager" : "lazy";
+            img.decoding = "async";
+            stage.appendChild(img);
+            body.appendChild(stage);
+            page.status = "done";
+            state.completed += 1;
+            updateTranslateStatus();
+        } catch (err) {
+            if (token !== state.sessionToken) return;
+            body.innerHTML = `<div class="py-12 px-4 text-center text-xs text-red-300">Erreur de chargement planche ${page.index}</div>`;
+        }
+    }
+
+    await runPool(state.pages, Math.max(4, READER_CONCURRENCY), loadOne, token);
+}
+
 async function bootReader(forceReExtract = false) {
     if (state.abortController) {
         try { state.abortController.abort(); } catch (_) {}
@@ -1003,7 +1079,11 @@ async function bootReader(forceReExtract = false) {
     setLayoutMode(state.layout);
     document.getElementById("reader-end-card")?.classList.remove("hidden");
 
-    runChapterPipeline(token);
+    if (READ_MODE === "direct") {
+        runDirectImagePipeline(token);
+    } else {
+        runChapterPipeline(token);
+    }
 }
 
 /* ==============================================================

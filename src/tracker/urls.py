@@ -1,15 +1,22 @@
 from django.urls import path
-from . import views
+from . import views, views_explore
 
 app_name = 'tracker'
 
 urlpatterns = [
     path('', views.dashboard, name='dashboard'),
+    path('explore/', views_explore.explore, name='explore'),
+    path('explore/follow/', views_explore.explore_follow, name='explore_follow'),
+    path('explore/read/', views_explore.explore_read_chapter, name='explore_read_chapter'),
     path('library/', views.library, name='library'),
     path('library/add/', views.add_series, name='add_series'),
     path('library/search-catalog/', views.search_catalog, name='search_catalog'),
     path('library/import-series/', views.import_catalog_series, name='import_catalog_series'),
     path('library/<str:slug>/', views.series_detail, name='series_detail'),
+    path('library/<str:slug>/sources/search/', views_explore.series_search_sources, name='series_search_sources'),
+    path('library/<str:slug>/sources/link/', views_explore.series_link_source, name='series_link_source'),
+    path('library/<str:slug>/sources/<int:link_id>/unlink/', views_explore.series_unlink_source, name='series_unlink_source'),
+    path('library/<str:slug>/sources/sync/', views_explore.series_sync_now, name='series_sync_now'),
     path('library/<str:slug>/edit/', views.edit_user_series, name='edit_user_series'),
     path('library/<str:slug>/edit-info/', views.edit_series, name='edit_series'),
     path('library/<str:slug>/delete/', views.delete_user_series, name='delete_series'),

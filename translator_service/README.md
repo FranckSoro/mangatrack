@@ -12,7 +12,7 @@ pinned: false
 
 Microservice Python FastAPI indépendant dédié à l'extraction, la traduction et le lettrage BD temps réel :
 
-1. **Extraction sécurisée (`extractor.py`)** : API officielle MangaDex, thèmes Madara/MangaStream/Webtoon et HTML générique, avec validation anti-SSRF sur chaque redirection HTTP et protection anti-DNS rebinding au niveau socket.
+1. **Extraction sécurisée & Connecteurs multi-sources (`extractor.py`, `sources/`)** : Connecteurs dédiés FR/EN (AniVerse Next.js RSC, Asura Scans Astro), API officielle MangaDex, thèmes Madara/MangaStream/Webtoon et HTML générique, limitation de débit par domaine (`1.25s`), proxy d'images RAM allowlisté (`/api/sources/proxy-image`), validation anti-SSRF sur chaque redirection HTTP et protection anti-DNS rebinding au niveau socket.
 2. **Détection & OCR (`bubble_detector.py`, `ocr_engine.py`)** : Détection de bulles/textes libres via **RT-DETR v2 ONNX** + reconnaissance **RapidOCR ONNX** multilingue.
 3. **Nettoyage en 3 niveaux (`style_and_inpaint.py`, `bubble_cleaner.py`)** :
    - Niveau 1 : masque intérieur CIELAB fermé + remplissage uniforme net

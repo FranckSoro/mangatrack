@@ -1,9 +1,11 @@
 from __future__ import annotations
+from datetime import timedelta
 from decimal import Decimal
 import uuid
 from django.db import models
 from django.contrib.auth.models import User
 from django.core.validators import MinValueValidator, MaxValueValidator
+from django.utils import timezone
 from django.utils.text import slugify
 
 
@@ -192,7 +194,8 @@ class ReadingSite(models.Model):
 class Notification(models.Model):
     """Notification pour l'utilisateur"""
     CATEGORY_CHOICES = [
-        ('CHAPTER_UPDATE', 'Mise à jour de chapitre'),
+        ('CHAPTER_UPDATE', 'Mise à jour de chapitre (FR)'),
+        ('CHAPTER_EARLY_ACCESS', 'Chapitre en avance (Traduit)'),
         ('SYSTEM', 'Système'),
     ]
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
@@ -200,7 +203,7 @@ class Notification(models.Model):
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     target_url = models.URLField(max_length=500, blank=True, null=True)
-    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default='CHAPTER_UPDATE')
+    category = models.CharField(max_length=24, choices=CATEGORY_CHOICES, default='CHAPTER_UPDATE')
 
     class Meta:
         ordering = ['-created_at']
@@ -214,6 +217,175 @@ class NotificationPreference(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='notification_preferences')
     email_enabled = models.BooleanField(default=True)
     in_app_enabled = models.BooleanField(default=True)
+    notify_fr_releases = models.BooleanField(default=True)
+    notify_early_access_releases = models.BooleanField(default=True)
 
     def __str__(self):
         return f"Préférences de {self.user.username}"
+
+
+class ScanSource(models.Model):
+    """Source de scans connectée via le microservice (ex. AniVerse FR, Asura Scans EN)."""
+
+    HEALTH_CHOICES = [
+        ('ok', 'Opérationnelle'),
+        ('degraded', 'Ralentie'),
+        ('error', 'En erreur'),
+    ]
+
+    key = models.SlugField(max_length=50, unique=True)
+    name = models.CharField(max_length=120)
+    language = models.CharField(max_length=10, default='en')
+    base_url = models.URLField(max_length=500)
+    priority = models.PositiveSmallIntegerField(default=50)
+    is_enabled = models.BooleanField(default=True)
+    health_status = models.CharField(max_length=16, choices=HEALTH_CHOICES, default='ok')
+    consecutive_errors = models.PositiveSmallIntegerField(default=0)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['priority', 'name']
+        verbose_name = 'Source de scans'
+        verbose_name_plural = 'Sources de scans'
+
+    def __str__(self):
+        return f"{self.name} ({self.language.upper()})"
+
+    @property
+    def is_french(self) -> bool:
+        return (self.language or '').lower().startswith('fr')
+
+    def mark_healthy(self) -> None:
+        self.health_status = 'ok'
+        self.consecutive_errors = 0
+        self.last_error = ''
+        self.last_checked_at = timezone.now()
+        self.save(update_fields=['health_status', 'consecutive_errors', 'last_error', 'last_checked_at'])
+
+    def mark_error(self, error_message: str) -> None:
+        self.consecutive_errors = min(self.consecutive_errors + 1, 99)
+        self.health_status = 'error' if self.consecutive_errors >= 3 else 'degraded'
+        self.last_error = str(error_message or '')[:1000]
+        self.last_checked_at = timezone.now()
+        self.save(update_fields=['health_status', 'consecutive_errors', 'last_error', 'last_checked_at'])
+
+
+class SeriesSourceLink(models.Model):
+    """Pont partagé entre une Series canonique MangaTrack et sa fiche sur une source de scans."""
+
+    series = models.ForeignKey(Series, on_delete=models.CASCADE, related_name='source_links')
+    source = models.ForeignKey(ScanSource, on_delete=models.CASCADE, related_name='series_links')
+    source_series_id = models.CharField(max_length=255)
+    source_base_slug = models.CharField(max_length=255, blank=True, default='')
+    source_url = models.URLField(max_length=1000)
+    latest_chapter_number = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    latest_chapter_at = models.DateTimeField(null=True, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    sync_error_count = models.PositiveSmallIntegerField(default=0)
+    last_sync_error = models.CharField(max_length=500, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [
+            ('source', 'source_series_id'),
+            ('series', 'source'),
+        ]
+        indexes = [
+            models.Index(fields=['source', '-latest_chapter_at']),
+            models.Index(fields=['series', 'source']),
+        ]
+        verbose_name = 'Lien série-source'
+        verbose_name_plural = 'Liens séries-sources'
+
+    def __str__(self):
+        return f"{self.series.title} @ {self.source.key} ({self.source_series_id})"
+
+
+class ChapterRelease(models.Model):
+    """Métadonnées légères d'un chapitre disponible sur une source (zéro image stockée)."""
+
+    NEW_WINDOW_DAYS = 5
+
+    source_link = models.ForeignKey(SeriesSourceLink, on_delete=models.CASCADE, related_name='chapters')
+    chapter_number = models.DecimalField(max_digits=7, decimal_places=2)
+    source_chapter_id = models.CharField(max_length=255, blank=True, default='')
+    title = models.CharField(max_length=255, blank=True, default='')
+    chapter_url = models.URLField(max_length=1000)
+    preview_image_url = models.URLField(max_length=1000, blank=True, default='')
+    published_at = models.DateTimeField(null=True, blank=True)
+    discovered_at = models.DateTimeField(auto_now_add=True)
+    is_locked = models.BooleanField(default=False)
+    unlock_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [('source_link', 'chapter_number')]
+        ordering = ['-chapter_number']
+        indexes = [
+            models.Index(fields=['source_link', '-chapter_number']),
+            models.Index(fields=['-published_at']),
+            models.Index(fields=['-discovered_at']),
+        ]
+        verbose_name = 'Chapitre disponible'
+        verbose_name_plural = 'Chapitres disponibles'
+
+    def __str__(self):
+        return f"{self.source_link.series.title} Ch. {self.formatted_number} ({self.source_link.source.key})"
+
+    @property
+    def formatted_number(self) -> str:
+        return format_chapter_value(self.chapter_number)
+
+    @property
+    def effective_date(self):
+        return self.published_at or self.discovered_at
+
+    @property
+    def is_new(self) -> bool:
+        dt = self.effective_date
+        if not dt:
+            return False
+        return dt >= timezone.now() - timedelta(days=self.NEW_WINDOW_DAYS)
+
+    @property
+    def is_effectively_locked(self) -> bool:
+        """Déverrouille automatiquement un chapitre dès que son timer `unlock_at` est expiré."""
+        if not self.is_locked:
+            return False
+        if self.unlock_at and self.unlock_at <= timezone.now():
+            return False
+        return True
+
+
+class TranslationUsageEvent(models.Model):
+    """
+    Journalisation légère des chapitres traduits par utilisateur (fondation silencieuse
+    pour un futur suivi d'usage quotidien, sans aucun blocage actif).
+    """
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='translation_usage_events')
+    series = models.ForeignKey(
+        Series,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='translation_usage_events',
+    )
+    chapter_number = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    source_key = models.CharField(max_length=50, blank=True, default='')
+    source_url = models.URLField(max_length=1000, blank=True, default='')
+    usage_date = models.DateField(default=timezone.localdate)
+    is_cache_hit = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'usage_date']),
+        ]
+        verbose_name = 'Usage de traduction'
+        verbose_name_plural = 'Usages de traduction'
+
+    def __str__(self):
+        return f"{self.user.username} - {self.source_key or 'url'} ({self.usage_date})"

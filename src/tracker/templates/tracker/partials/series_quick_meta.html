@@ -1,32 +1,42 @@
-<div id="series-quick-meta" class="space-y-3">
-    <!-- Inline 1-Click Status Pills -->
-    <div class="flex flex-wrap items-center justify-center md:justify-start gap-1.5">
-        {% for val, label in status_choices %}
-        <button type="button"
-                hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
-                hx-vals='{"status": "{{ val }}"}'
-                hx-target="#series-quick-meta"
-                hx-swap="outerHTML"
-                class="px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer {% if user_series.status == val %}{% if val == 'en_cours' %}bg-emerald-500 text-[#041A12]{% elif val == 'termine' %}bg-white text-[#09090B]{% elif val == 'pause' %}bg-amber-500 text-[#1A1204]{% else %}bg-primary text-white{% endif %}{% else %}bg-white/10 text-white/70 hover:bg-white/20 hover:text-white{% endif %}">
-            {% if user_series.status == val %}● {% endif %}{{ label }}
-        </button>
-        {% endfor %}
-        {% include 'tracker/partials/favorite_button_detail.html' %}
+<div id="series-quick-meta" class="space-y-3.5">
+    <!-- Statut rapide 1 clic -->
+    <div class="space-y-1.5">
+        <span class="text-[11px] uppercase tracking-wider text-base-content/50 font-semibold block">Statut</span>
+        <div class="flex flex-wrap items-center gap-1.5">
+            {% for val, label in status_choices %}
+            <button type="button"
+                    hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
+                    hx-vals='{"status": "{{ val }}"}'
+                    hx-target="#series-quick-meta"
+                    hx-swap="outerHTML"
+                    class="px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer {% if user_series.status == val %}{% if val == 'en_cours' %}bg-emerald-500 text-[#041A12]{% elif val == 'termine' %}bg-base-content text-base-100{% elif val == 'pause' %}bg-amber-500 text-[#1A1204]{% else %}bg-primary text-white{% endif %}{% else %}bg-base-300/70 text-base-content/70 hover:bg-base-300 hover:text-base-content{% endif %}">
+                {% if user_series.status == val %}● {% endif %}{{ label }}
+            </button>
+            {% endfor %}
+            {% include 'tracker/partials/favorite_button_detail.html' %}
+        </div>
     </div>
 
-    <!-- Inline 1-Click Score Pills (1..10) -->
-    <div class="flex flex-wrap items-center justify-center md:justify-start gap-1">
-        <span class="text-[11px] uppercase tracking-wider text-white/50 mr-1.5 font-semibold">Note</span>
-        {% for n in score_range %}
-        <button type="button"
-                hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
-                hx-vals='{"score": "{% if user_series.score == n %}{% else %}{{ n }}{% endif %}"}'
-                hx-target="#series-quick-meta"
-                hx-swap="outerHTML"
-                title="{% if user_series.score == n %}Retirer la note{% else %}Noter {{ n }}/10{% endif %}"
-                class="w-7 h-7 rounded-full font-mono-num text-xs font-bold transition-all cursor-pointer {% if user_series.score == n %}bg-amber-400 text-[#1A1204] scale-105{% elif user_series.score and n < user_series.score %}bg-amber-400/25 text-amber-200 hover:bg-amber-400/40{% else %}bg-white/8 text-white/60 hover:bg-white/20 hover:text-white{% endif %}">
-            {{ n }}
-        </button>
-        {% endfor %}
+    <!-- Note rapide 1..10 -->
+    <div class="space-y-1.5">
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] uppercase tracking-wider text-base-content/50 font-semibold">Ma note</span>
+            {% if user_series.score %}
+            <span class="text-xs font-mono-num font-bold text-amber-400">★ {{ user_series.score }}/10</span>
+            {% endif %}
+        </div>
+        <div class="grid grid-cols-5 gap-1.5">
+            {% for n in score_range %}
+            <button type="button"
+                    hx-post="{% url 'tracker:quick_meta' user_series.series.slug %}"
+                    hx-vals='{"score": "{% if user_series.score == n %}{% else %}{{ n }}{% endif %}"}'
+                    hx-target="#series-quick-meta"
+                    hx-swap="outerHTML"
+                    title="{% if user_series.score == n %}Retirer la note{% else %}Noter {{ n }}/10{% endif %}"
+                    class="h-8 rounded-lg font-mono-num text-xs font-bold transition-all cursor-pointer {% if user_series.score == n %}bg-amber-400 text-[#1A1204] shadow-sm{% elif user_series.score and n < user_series.score %}bg-amber-400/20 text-amber-300 hover:bg-amber-400/35{% else %}bg-base-300/60 text-base-content/60 hover:bg-base-300 hover:text-base-content{% endif %}">
+                {{ n }}
+            </button>
+            {% endfor %}
+        </div>
     </div>
 </div>

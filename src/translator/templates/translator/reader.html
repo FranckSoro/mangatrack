@@ -25,7 +25,7 @@
     <!-- Toast Container -->
     <div id="reader-toast-container" class="fixed top-20 right-4 z-[95] flex flex-col gap-2 max-w-[calc(100vw-2rem)] sm:max-w-sm pointer-events-none"></div>
 
-    <!-- FLOATING TOP PILL HEADER (AniVerse Pattern) -->
+    <!-- FLOATING TOP PILL HEADER -->
     <header id="reader-topbar" class="fixed top-3 inset-x-3 z-50 flex justify-center pointer-events-none">
         <div class="pointer-events-auto reader-pill rounded-full w-full max-w-[740px] h-14 sm:h-16 px-2.5 sm:px-3.5 flex items-center justify-between gap-2 sm:gap-3">
             <!-- Left: Back + Cover + Series/Chapter Title -->
@@ -85,6 +85,7 @@
                     </div>
                 </div>
 
+                {% if read_mode != 'direct' %}
                 <button type="button"
                         id="btn-top-vo"
                         onclick="toggleOriginalView()"
@@ -92,6 +93,11 @@
                         title="Basculer Traduction / Version Originale (touche V)">
                     <span id="btn-top-vo-label">VO</span>
                 </button>
+                {% else %}
+                <span class="h-8 sm:h-9 px-2.5 sm:px-3 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center">
+                    VF
+                </span>
+                {% endif %}
             </div>
         </div>
     </header>
@@ -128,7 +134,7 @@
             </button>
         </div>
 
-        <!-- END-OF-CHAPTER CARD (AniVerse Pattern) -->
+        <!-- END-OF-CHAPTER CARD -->
         <section id="reader-end-card" class="hidden max-w-[576px] mx-auto mt-12 mb-6 px-4">
             <div class="reader-sheet rounded-3xl p-6 sm:p-8 text-center space-y-5">
                 {% if chapter.series and chapter.series.cover_url %}
@@ -151,6 +157,24 @@
                     {% endif %}
                 </div>
 
+                {% if bridge_info.isBridge %}
+                <div class="rounded-2xl bg-primary/15 border border-primary/35 p-4 text-left space-y-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-primary text-white">Traduit en avance</span>
+                    </div>
+                    <p class="text-sm font-display font-bold text-white leading-snug">
+                        Fin des chapitres VF disponibles (Ch. {{ bridge_info.currentChapterNumber }})
+                    </p>
+                    <p class="text-xs text-white/75 leading-relaxed">
+                        Le <strong class="text-white">chapitre {{ bridge_info.nextChapterNumber }}</strong>{% if bridge_info.aheadCount > 1 %} (+ {{ bridge_info.aheadCount|add:"-1" }} autres chapitres){% endif %} est déjà disponible en avance grâce à la traduction MangaTrack, sans perdre votre progression.
+                    </p>
+                    <a href="{{ bridge_info.nextReaderUrl }}"
+                       class="btn btn-sm sm:btn-md btn-primary w-full rounded-full font-semibold">
+                        Continuer au Ch. {{ bridge_info.nextChapterNumber }} (Traduit en avance) →
+                    </a>
+                </div>
+                {% endif %}
+
                 <div class="flex flex-wrap items-center justify-center gap-3 pt-1">
                     {% if chapter.series %}
                     <a href="{% url 'tracker:series_detail' chapter.series.slug %}"
@@ -164,14 +188,28 @@
                     </a>
                     {% endif %}
 
+                    {% if not bridge_info.isBridge %}
                     <button type="button"
                             id="btn-end-next-chapter"
                             onclick="navigateToNeighbor('next')"
                             class="hidden btn btn-sm sm:btn-md btn-primary rounded-full px-6 font-semibold gap-1.5">
-                        Traduire le chapitre suivant →
+                        {% if read_mode == 'direct' %}Chapitre suivant →{% else %}Traduire le chapitre suivant →{% endif %}
                     </button>
+                    {% endif %}
                 </div>
 
+                {% if alternate_releases %}
+                <div class="pt-1 flex flex-wrap items-center justify-center gap-2 text-xs text-white/60">
+                    <span>Autre version :</span>
+                    {% for alt in alternate_releases %}
+                    <a href="{% url 'read_chapter_slug' chapter.series.slug alt.formatted_number %}?source={{ alt.source_link.source.key }}" class="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/15 text-white/85 border border-white/10 transition-colors">
+                        {% if alt.source_link.source.is_french %}Version VF{% else %}Version traduite{% endif %}
+                    </a>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                {% if read_mode != 'direct' %}
                 <div class="pt-2">
                     <button type="button"
                             onclick="clearChapterCacheAndRetranslate()"
@@ -179,11 +217,12 @@
                         Retraduire toutes les planches (vider le cache local)
                     </button>
                 </div>
+                {% endif %}
             </div>
         </section>
     </main>
 
-    <!-- FLOATING BOTTOM PILL BAR (AniVerse Pattern) -->
+    <!-- FLOATING BOTTOM PILL BAR -->
     <footer id="reader-bottombar" aria-label="Navigation du lecteur" class="fixed bottom-4 inset-x-3 z-50 flex items-center justify-center gap-2 sm:gap-3 pointer-events-none">
         <!-- Left circular button: Fullscreen -->
         <button type="button"
@@ -240,7 +279,7 @@
         </button>
     </footer>
 
-    <!-- FLOATING CIRCULAR SCROLL-TO-TOP + VERMILION PROGRESS RING (AniVerse Pattern) -->
+    <!-- FLOATING CIRCULAR SCROLL-TO-TOP + VERMILION PROGRESS RING -->
     <button type="button"
             id="btn-scroll-top"
             onclick="window.scrollTo({ top: 0, behavior: 'smooth' })"
@@ -259,7 +298,7 @@
     <!-- DRAWER BACKDROP -->
     <div id="drawer-backdrop" onclick="closeDrawers()" class="hidden fixed inset-0 z-[65] bg-black/60 backdrop-blur-sm"></div>
 
-    <!-- RIGHT FLOATING CHAPTER SELECTOR SHEET (AniVerse Pattern) -->
+    <!-- RIGHT FLOATING CHAPTER SELECTOR SHEET -->
     <aside id="drawer-chapters" class="hidden fixed top-3 bottom-3 right-3 z-[75] w-[calc(100vw-1.5rem)] max-w-md reader-sheet rounded-3xl flex flex-col overflow-hidden">
         <div class="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between gap-3">
             <div class="min-w-0">
@@ -278,36 +317,65 @@
         </div>
 
         <div id="chapter-sheet-list" class="flex-1 overflow-y-auto p-3 space-y-2">
-            {% for ch in series_chapters %}
-            <a href="{% url 'translator:reader' ch.id %}"
-               data-search="{{ ch.title|lower }} {{ ch.chapter_number|default:'' }}"
-               class="chapter-sheet-item flex items-center gap-3 p-3 rounded-2xl border transition-all {% if ch.id == chapter.id %}bg-primary/15 border-primary/50{% else %}bg-white/5 border-white/8 hover:bg-white/10{% endif %}">
-                <div class="w-11 h-14 rounded-lg bg-white/10 flex items-center justify-center font-mono-num font-bold text-sm text-white/80 shrink-0 overflow-hidden">
-                    {% if chapter.series and chapter.series.cover_url %}
-                    <img src="{{ chapter.series.cover_url }}" alt="" class="w-full h-full object-cover opacity-80" loading="lazy" />
-                    {% else %}
-                    {{ ch.chapter_number|default:"#"|format_chapter }}
-                    {% endif %}
-                </div>
-                <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-2">
-                        <span class="font-display font-bold text-sm text-white truncate">
-                            {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:32 }}{% endif %}
-                        </span>
-                        {% if ch.id == chapter.id %}
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary text-white shrink-0">En cours</span>
+            {% if unified_chapters %}
+                {% for uch in unified_chapters %}
+                <a href="{% if not uch.is_locked and chapter.series %}{% url 'read_chapter_slug' chapter.series.slug uch.formatted_number %}{% else %}#{% endif %}"
+                   data-search="{{ uch.formatted_number }} {{ uch.primary_release.title|lower }} {{ uch.badge_label|lower }}"
+                   class="chapter-sheet-item flex items-center gap-3 p-3 rounded-2xl border transition-all {% if active_release and uch.primary_release.id == active_release.id %}bg-primary/15 border-primary/50{% elif uch.is_locked %}bg-white/3 border-white/5 opacity-45 pointer-events-none{% else %}bg-white/5 border-white/8 hover:bg-white/10{% endif %}">
+                    <div class="w-11 h-12 rounded-lg bg-white/10 flex items-center justify-center font-mono-num font-bold text-xs text-white/90 shrink-0">
+                        {{ uch.formatted_number }}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-display font-bold text-sm text-white truncate">
+                                Chapitre {{ uch.formatted_number }}
+                            </span>
+                            {% if active_release and uch.primary_release.id == active_release.id %}
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary text-white shrink-0">En cours</span>
+                            {% elif uch.is_direct_fr %}
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 shrink-0">VF</span>
+                            {% else %}
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/20 text-primary shrink-0">{{ uch.badge_label }}</span>
+                            {% endif %}
+                        </div>
+                        <p class="text-[11px] text-white/50 truncate mt-0.5">
+                            {% if uch.is_new and not uch.is_read %}NOUVEAU{% elif uch.effective_date %}{{ uch.effective_date|date:"d/m/Y" }}{% endif %}{% if uch.is_read %} · Lu ✓{% endif %}
+                        </p>
+                    </div>
+                </a>
+                {% endfor %}
+            {% else %}
+                {% for ch in series_chapters %}
+                <a href="{% url 'translator:reader' ch.id %}"
+                   data-search="{{ ch.title|lower }} {{ ch.chapter_number|default:'' }}"
+                   class="chapter-sheet-item flex items-center gap-3 p-3 rounded-2xl border transition-all {% if ch.id == chapter.id %}bg-primary/15 border-primary/50{% else %}bg-white/5 border-white/8 hover:bg-white/10{% endif %}">
+                    <div class="w-11 h-14 rounded-lg bg-white/10 flex items-center justify-center font-mono-num font-bold text-sm text-white/80 shrink-0 overflow-hidden">
+                        {% if chapter.series and chapter.series.cover_url %}
+                        <img src="{{ chapter.series.cover_url }}" alt="" class="w-full h-full object-cover opacity-80" loading="lazy" />
+                        {% else %}
+                        {{ ch.chapter_number|default:"#"|format_chapter }}
                         {% endif %}
                     </div>
-                    <p class="text-[11px] text-white/50 truncate mt-0.5">
-                        {{ ch.source_lang|upper }} → {{ ch.target_lang|upper }} · {{ ch.pages_count }} planches · {{ ch.last_opened_at|date:"d/m/Y" }}
-                    </p>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                            <span class="font-display font-bold text-sm text-white truncate">
+                                {% if ch.chapter_number %}Chapitre {{ ch.chapter_number|format_chapter }}{% else %}{{ ch.title|truncatechars:32 }}{% endif %}
+                            </span>
+                            {% if ch.id == chapter.id %}
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary text-white shrink-0">En cours</span>
+                            {% endif %}
+                        </div>
+                        <p class="text-[11px] text-white/50 truncate mt-0.5">
+                            {{ ch.source_lang|upper }} → {{ ch.target_lang|upper }} · {{ ch.pages_count }} planches · {{ ch.last_opened_at|date:"d/m/Y" }}
+                        </p>
+                    </div>
+                </a>
+                {% empty %}
+                <div class="p-8 text-center text-xs text-white/50">
+                    Ce chapitre est le premier enregistré pour cette série.
                 </div>
-            </a>
-            {% empty %}
-            <div class="p-8 text-center text-xs text-white/50">
-                Ce chapitre est le premier enregistré pour cette série.
-            </div>
-            {% endfor %}
+                {% endfor %}
+            {% endif %}
         </div>
 
         {% if chapter.series %}
@@ -319,7 +387,7 @@
         {% endif %}
     </aside>
 
-    <!-- RIGHT FLOATING SETTINGS DRAWER (AniVerse Pattern) -->
+    <!-- RIGHT FLOATING SETTINGS DRAWER -->
     <aside id="drawer-settings" class="hidden fixed top-3 bottom-3 right-3 z-[75] w-[calc(100vw-1.5rem)] max-w-md reader-sheet rounded-3xl flex flex-col overflow-hidden">
         <div class="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between gap-3">
             <h2 class="font-display font-bold text-base text-white">Paramètres de lecture</h2>
@@ -361,6 +429,7 @@
                 </div>
             </div>
 
+            {% if read_mode != 'direct' %}
             <!-- Translation controls -->
             <div class="space-y-3 pt-2 border-t border-white/10">
                 <p class="text-xs font-semibold uppercase tracking-wider text-white/55">Traduction</p>
@@ -376,6 +445,7 @@
                     ↻ Retraduire ce chapitre (vider le cache local)
                 </button>
             </div>
+            {% endif %}
 
             <!-- Keyboard shortcuts -->
             <div class="space-y-2 pt-2 border-t border-white/10 text-xs text-white/55">
@@ -389,6 +459,36 @@
             </div>
         </div>
     </aside>
+
+    <!-- VF -> TRADUIT EN AVANCE BRIDGE MODAL -->
+    {% if bridge_info.isBridge %}
+    <div id="bridge-transition-modal" class="hidden fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+        <div class="reader-sheet rounded-3xl max-w-md w-full p-6 sm:p-7 text-center space-y-5 border border-primary/35 shadow-2xl">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/20 text-primary text-xs font-bold uppercase tracking-wider">
+                Traduit en avance
+            </div>
+            <div class="space-y-2">
+                <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">
+                    Fin des chapitres VF disponibles
+                </h2>
+                <p class="text-sm text-white/75 leading-relaxed">
+                    Le <strong class="text-white">chapitre {{ bridge_info.nextChapterNumber }}</strong>{% if bridge_info.aheadCount > 1 %} (+ {{ bridge_info.aheadCount|add:"-1" }} autres){% endif %} est déjà disponible en avance. Poursuivez votre lecture immédiatement grâce à la traduction MangaTrack.
+                </p>
+            </div>
+            <div class="flex flex-col gap-2.5 pt-1">
+                <a href="{{ bridge_info.nextReaderUrl }}"
+                   class="btn btn-primary rounded-full font-semibold w-full">
+                    Continuer au Ch. {{ bridge_info.nextChapterNumber }} (Traduit en avance) →
+                </a>
+                <button type="button"
+                        onclick="document.getElementById('bridge-transition-modal')?.classList.add('hidden')"
+                        class="btn btn-ghost btn-sm text-white/65 hover:text-white rounded-full">
+                    Rester sur ce chapitre
+                </button>
+            </div>
+        </div>
+    </div>
+    {% endif %}
 
     {{ reader_config|json_script:"mt-reader-config" }}
     {{ cached_extract|json_script:"mt-initial-extract" }}

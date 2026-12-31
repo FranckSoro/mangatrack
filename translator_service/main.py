@@ -19,9 +19,9 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from .auth import (
@@ -37,7 +37,9 @@ from .extractor import (
     extract_chapter_from_url,
     extract_series_metadata_from_url,
     fetch_image_bytes,
+    validate_public_url,
 )
+from .sources import get_source, is_allowed_proxy_image_url, list_sources
 from .filters import filter_bubbles_for_quality
 from .json_cache import SharedJsonTranslationCache
 from .lama_inpainter import get_lama_session
@@ -301,6 +303,19 @@ async def _run_cancellable_inference(request: Request, fn, *args):
 
 class ExtractRequest(BaseModel):
     url: str
+
+
+class SourceChaptersRequest(BaseModel):
+    series_url: str = ""
+    source_series_id: str = ""
+
+
+class SourcePagesRequest(BaseModel):
+    chapter_url: str
+
+
+class SourceKnownAnilistRequest(BaseModel):
+    anilist_ids: List[int] = []
 
 
 class TranslatePageRequest(BaseModel):
@@ -1000,3 +1015,172 @@ async def api_render_page(req: RenderPageRequest, request: Request):
     except Exception as exc:
         logger.exception("Page render error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors du rendu de la planche : {exc}"}) from exc
+
+
+def _detect_image_mime(raw_bytes: bytes) -> str:
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(raw_bytes) >= 12 and raw_bytes[4:8] == b"ftyp" and b"avif" in raw_bytes[8:16]:
+        return "image/avif"
+    return "image/jpeg"
+
+
+@app.get("/api/sources")
+async def api_list_sources():
+    """List all configured scan source connectors (AniVerse FR, Asura Scans EN, ...)."""
+    return {
+        "sources": [src.metadata() for src in list_sources()],
+    }
+
+
+@app.get("/api/sources/proxy-image")
+async def api_proxy_source_image(
+    url: str = Query(..., min_length=10, max_length=2000),
+    referer: Optional[str] = Query(default=None, max_length=500),
+):
+    """
+    Stream a scan page image directly from ephemeral RAM cache for direct FR reading (0 disk/DB storage).
+    Strictly restricted to verified scan CDN hosts + anti-SSRF IP pinning.
+    """
+    if not is_allowed_proxy_image_url(url):
+        raise HTTPException(
+            status_code=403,
+            detail={"message": "Domaine d'image non autorisé par le proxy MangaTrack."},
+        )
+    try:
+        clean_url = validate_public_url(url)
+        raw_bytes = await asyncio.to_thread(_fetch_image_cached, clean_url, referer)
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Proxy image error")
+        raise HTTPException(status_code=502, detail={"message": f"Erreur lors du chargement de la planche : {exc}"}) from exc
+
+    return Response(
+        content=raw_bytes,
+        media_type=_detect_image_mime(raw_bytes),
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@app.get("/api/sources/{source_key}/latest")
+async def api_source_latest(
+    source_key: str,
+    page: int = Query(default=1, ge=1, le=20),
+    page_size: int = Query(default=24, ge=1, le=60),
+):
+    """Return latest chapter releases from a given scan source."""
+    source = get_source(source_key)
+    if source is None:
+        raise HTTPException(status_code=404, detail={"message": f"Source inconnue : {source_key}"})
+    try:
+        items = await asyncio.to_thread(source.get_latest_updates, page, page_size)
+        return {
+            "source": source.metadata(),
+            "page": page,
+            "page_size": page_size,
+            "items": [item.to_dict() for item in items],
+        }
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Source latest error (%s)", source_key)
+        raise HTTPException(status_code=500, detail={"message": f"Erreur sur la source {source.name} : {exc}"}) from exc
+
+
+@app.get("/api/sources/{source_key}/search")
+async def api_source_search(
+    source_key: str,
+    q: str = Query(default="", max_length=200),
+    page: int = Query(default=1, ge=1, le=20),
+    page_size: int = Query(default=24, ge=1, le=48),
+):
+    """Search series on a specific scan source."""
+    source = get_source(source_key)
+    if source is None:
+        raise HTTPException(status_code=404, detail={"message": f"Source inconnue : {source_key}"})
+    try:
+        items = await asyncio.to_thread(source.search, q, page, page_size)
+        return {
+            "source": source.metadata(),
+            "query": q,
+            "page": page,
+            "page_size": page_size,
+            "items": [item.to_dict() for item in items],
+        }
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Source search error (%s)", source_key)
+        raise HTTPException(status_code=500, detail={"message": f"Erreur de recherche sur {source.name} : {exc}"}) from exc
+
+
+@app.post("/api/sources/{source_key}/known-anilist")
+async def api_source_known_anilist(source_key: str, req: SourceKnownAnilistRequest):
+    """Batch-resolve MangaTrack AniList IDs against a source that supports native AniList mapping (e.g. AniVerse)."""
+    source = get_source(source_key)
+    if source is None:
+        raise HTTPException(status_code=404, detail={"message": f"Source inconnue : {source_key}"})
+    try:
+        mapping = await asyncio.to_thread(source.resolve_known_anilist_ids, req.anilist_ids)
+        return {
+            "source": source.metadata(),
+            "items": {str(k): v for k, v in mapping.items()},
+        }
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Source known-anilist error (%s)", source_key)
+        raise HTTPException(status_code=500, detail={"message": f"Erreur de correspondance AniList sur {source.name} : {exc}"}) from exc
+
+
+@app.post("/api/sources/{source_key}/chapters")
+async def api_source_chapters(source_key: str, req: SourceChaptersRequest):
+    """Fetch complete chapter metadata list (numbers, URLs, release dates) for a series on a source."""
+    source = get_source(source_key)
+    if source is None:
+        raise HTTPException(status_code=404, detail={"message": f"Source inconnue : {source_key}"})
+    try:
+        detail = await asyncio.to_thread(source.get_series_chapters, req.series_url, req.source_series_id)
+        return {
+            "source": source.metadata(),
+            "series": detail.to_dict(),
+        }
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Source chapters error (%s)", source_key)
+        raise HTTPException(status_code=500, detail={"message": f"Erreur lors du chargement des chapitres sur {source.name} : {exc}"}) from exc
+
+
+@app.post("/api/sources/{source_key}/pages")
+async def api_source_pages(source_key: str, req: SourcePagesRequest):
+    """Resolve ordered page image URLs for a chapter at read time (never persisted)."""
+    source = get_source(source_key)
+    if source is None:
+        raise HTTPException(status_code=404, detail={"message": f"Source inconnue : {source_key}"})
+    try:
+        chapter = await asyncio.to_thread(source.get_chapter_pages, req.chapter_url)
+        return {
+            "source": source.metadata(),
+            "title": chapter.title,
+            "source_url": chapter.source_url,
+            "source_site": chapter.source_site,
+            "referer": chapter.referer,
+            "chapter_number": chapter.chapter_number,
+            "pages_count": len(chapter.pages),
+            "pages": [asdict(p) for p in chapter.pages],
+            "next_chapter_url": chapter.next_chapter_url,
+            "prev_chapter_url": chapter.prev_chapter_url,
+            "series_title_hint": chapter.series_title_hint,
+            "series_page_url": chapter.series_page_url,
+        }
+    except ExtractionError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "blocked": exc.blocked}) from exc
+    except Exception as exc:
+        logger.exception("Source pages error (%s)", source_key)
+        raise HTTPException(status_code=500, detail={"message": f"Erreur lors du chargement des planches sur {source.name} : {exc}"}) from exc

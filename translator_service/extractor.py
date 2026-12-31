@@ -57,10 +57,10 @@ CHAPTER_CONTAINER_SELECTORS = [
     "main",
 ]
 
-# Markers indicating anti-bot / JS-only gate (we never bypass these; we report cleanly)
+# Markers indicating an active anti-bot / JS-only gate (we never bypass these; we report cleanly)
 BLOCK_MARKERS = (
     "cf-browser-verification",
-    "challenge-platform",
+    "/cdn-cgi/challenge-platform/h/",
     "just a moment...",
     "attention required! | cloudflare",
     "enable javascript and cookies to continue",
@@ -68,6 +68,17 @@ BLOCK_MARKERS = (
     "hcaptcha",
     "g-recaptcha",
 )
+
+
+def is_antibot_blocked_response(status_code: int, body: str, *, check_limit: int = 8000) -> bool:
+    """
+    Detect active anti-bot / CAPTCHA interstitials while ignoring Cloudflare's passive
+    `/cdn-cgi/challenge-platform/scripts/jsd/main.js` beacon embedded in valid HTTP 200 pages.
+    """
+    if status_code in (403, 503):
+        return True
+    head = (body or "")[:check_limit].lower()
+    return any(marker in head for marker in BLOCK_MARKERS)
 
 
 class ExtractionError(Exception):
@@ -495,6 +506,13 @@ def extract_chapter_from_url(url: str) -> ExtractedChapter:
     if md_match:
         return _extract_mangadex_chapter(clean_url, md_match.group(1))
 
+    # 2b. Dedicated scan source connectors (AniVerse FR, Asura Scans EN, ...)
+    from .sources import find_source_for_url
+
+    dedicated_source = find_source_for_url(clean_url)
+    if dedicated_source is not None and dedicated_source.is_chapter_url(clean_url):
+        return dedicated_source.get_chapter_pages(clean_url)
+
     # 3. Generic HTML scan
     referer = f"{parsed.scheme}://{parsed.netloc}/"
     try:
@@ -503,8 +521,7 @@ def extract_chapter_from_url(url: str) -> ExtractedChapter:
     except httpx.HTTPError as exc:
         raise ExtractionError(f"Erreur réseau lors de l'accès au site : {exc}") from exc
 
-    body_lower = resp.text[:8000].lower()
-    if resp.status_code in (403, 503) or any(marker in body_lower for marker in BLOCK_MARKERS):
+    if is_antibot_blocked_response(resp.status_code, resp.text, check_limit=8000):
         raise ExtractionError(
             "Ce site est protégé par un pare-feu anti-bot ou un CAPTCHA. "
             "Utilisez l'onglet « Importer des planches (Temporaire) » pour traduire vos images directement sans stockage.",
@@ -784,8 +801,7 @@ def extract_series_metadata_from_url(url: str) -> Dict[str, Any]:
     except httpx.HTTPError as exc:
         raise ExtractionError(f"Erreur réseau lors de la lecture de la fiche série : {exc}") from exc
 
-    body_lower = resp.text[:6000].lower()
-    if resp.status_code in (403, 503) or any(marker in body_lower for marker in BLOCK_MARKERS):
+    if is_antibot_blocked_response(resp.status_code, resp.text, check_limit=6000):
         raise ExtractionError("Fiche série protégée par un pare-feu anti-bot.", blocked=True)
     if resp.status_code >= 400:
         raise ExtractionError(f"La fiche série a répondu avec HTTP {resp.status_code}.")

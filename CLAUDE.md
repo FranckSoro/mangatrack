@@ -8,11 +8,13 @@
 
 **MangaTrack** est une application web Django multi-utilisateurs (isolation stricte par `request.user`) dédiée au suivi et à la lecture traduite à la volée de **mangas, manhwas, manhuas et novels** :
 
-1. **Suivi de lecture (`src/tracker/`)** :
+1. **Suivi de lecture & Catalogue unifié (`src/tracker/`)** :
    - Import en 1 clic via **AniList GraphQL** + résolveur canonique multi-sources (`catalog_resolver.py` : synonymes AniList, MangaUpdates, MangaDex, fiche série parente).
-   - Chapitres entiers et décimaux (`DecimalField(max_digits=7, decimal_places=2)` ex. `12.5`), incrément rapide HTMX (`+1`), auto-passage au statut *Terminé*, notes `/10`, favoris, notifications HTMX (`hx-swap-oob`) et annuaire de sites.
-2. **Studio de traduction & Lecteur plein écran (`src/translator/` + `translator_service/`)** :
-   - Pipeline en **3 passes** (`/api/scan-page`, `/api/translate-chapter`, `/api/render-page`) avec pré-scan ONNX anticipé pendant les requêtes LLM.
+   - Chapitres entiers et décimaux (`DecimalField(max_digits=7, decimal_places=2)` ex. `12.5`), incrément rapide HTMX (`+1`), auto-passage au statut *Terminé*, notes `/10`, favoris, notifications HTMX (`hx-swap-oob`) différenciées (*VF* vs *Traduit en avance*) et annuaire de sites.
+   - **Moteur multi-sources unifié** (`ScanSource`, `SeriesSourceLink`, `ChapterRelease`, `unified_chapters.py`, `source_sync.py`) : agrège les métadonnées des sources FR (AniVerse, priorité 10) et EN (Asura Scans, priorité 20) en présentant une interface 100 % marque blanche (`VF`, `Traduit en avance`, `Traduit`, badge `Nouveau` < 5 jours), onglet **Explorer (`/explore/`)** et commande CLI `manage.py sync_sources`.
+   - **Télémétrie d'usage silencieuse** (`TranslationUsageEvent`) prête pour de futurs quotas sans restriction active pour l'instant.
+2. **Lecteur hybride plein écran & Studio de traduction (`src/translator/` + `translator_service/`)** :
+   - URLs canoniques lisibles (`/read/<series_slug>/chapitre-<num>/`) avec **lecture directe VF** (streaming RAM instantané via `/api/sources/proxy-image`) et **traduction temps réel en 3 passes** (`/api/scan-page`, `/api/translate-chapter`, `/api/render-page`) pour les chapitres en avance, reliés par un **pont VF → Traduit en avance** dans le lecteur.
    - **Zéro stockage permanent d'images** : traitement 100 % en RAM + cache navigateur `IndexedDB` (24 h) + cache partagé SQLite/zlib de métadonnées JSON compressées (14 jours, ~1,5 Ko/page, aucune image).
 
 ---
@@ -40,22 +42,28 @@ mangatrack/
 │   ├── build.py                # Build Tailwind CSS + collectstatic
 │   ├── manage.py
 │   ├── config/                 # settings.py, urls.py, wsgi.py, asgi.py
-│   ├── tracker/                # Bibliothèque, AniList, progression, profil, notifications, sites
-│   │   ├── models.py           # Genre, Series, UserSeries, ReadingEntry, ReadingSite, Notification
-│   │   ├── views.py            # Dashboard, bibliothèque, catalogue AniList, chapitres HTMX
-│   │   ├── views_account.py    # Auth, inscription, profil, mot de passe, préférences
+│   ├── tracker/                # Bibliothèque, AniList, Explorer, synchro sources, notifications
+│   │   ├── models.py           # Genre, Series, UserSeries, ReadingEntry, ReadingSite, Notification, ScanSource, SeriesSourceLink, ChapterRelease, TranslationUsageEvent
+│   │   ├── views.py            # Dashboard, bibliothèque, détail série (lecture-first), catalogue AniList, chapitres HTMX
+│   │   ├── views_explore.py    # Onglet Explorer (/explore/), sorties récentes & suivi 1-clic
+│   │   ├── views_account.py    # Auth, inscription, profil, mot de passe, préférences (notifs VF / avance)
 │   │   ├── views_community.py  # Notifications HTMX & sites de lecture
+│   │   ├── unified_chapters.py # Moteur batch 1-requête VF > Traduit en avance, pont & voisins
+│   │   ├── source_sync.py      # Matching AniList/titres, sync incrémentale & notifs dédupliquées
+│   │   ├── sources_client.py   # Client HTTP HMAC Keep-Alive vers /api/sources/*
+│   │   ├── management/commands/sync_sources.py # CLI cron (--latest-only, --full-active, --auto-link)
 │   │   ├── anilist.py          # Client GraphQL AniList avec pool HTTP Keep-Alive & cache
 │   │   └── catalog_resolver.py # Résolution canonique multi-catalogues & anti-homonymes
-│   ├── translator/             # Studio de traduction & lecteur plein écran façon AniVerse
+│   ├── translator/             # Studio de traduction & lecteur hybride plein écran
 │   │   ├── models.py           # TranslatedChapter (métadonnées uniquement, 0 image)
-│   │   ├── views.py            # Lecteur, historique groupé par série & proxy HMAC poolé
+│   │   ├── views.py            # Lecteur hybride (/read/<slug>/chapitre-<num>/), proxy RAM & historique groupé
 │   │   ├── worker_auth.py      # Génération de jetons HMAC-SHA256 éphémères
 │   │   └── library_sync.py     # Rattachement auto, réparation et fusion sans perte de séries
 │   ├── static/                 # CSS/JS externes du lecteur + styles.css Tailwind compilé
-│   └── templates/              # Layout global & templates d'authentification
-├── translator_service/         # Microservice indépendant FastAPI + ONNX Runtime
-│   ├── main.py                 # Endpoints 3 passes, caches RAM LRU & annulation client (HTTP 499)
+│   └── templates/              # Layout global (nav responsive desktop/dock mobile) & templates d'auth
+├── translator_service/         # Microservice indépendant FastAPI + ONNX Runtime + connecteurs sources
+│   ├── main.py                 # Endpoints 3 passes, /api/sources/*, proxy image RAM, caches LRU & HTTP 499
+│   ├── sources/                # Connecteurs dédiés : base.py (rate-limit 1.25s + cache), aniverse.py (Next.js RSC), asurascans.py (Astro), allowlist CDN proxy
 │   ├── runtime_config.py       # Profil matériel auto (LOW_MEM_MODE vs multi-cœurs)
 │   ├── auth.py                 # Validation HMAC-SHA256 & origines CORS
 │   ├── extractor.py            # Extraction multi-sites, pool HTTP Keep-Alive & anti-SSRF/DNS rebinding
@@ -92,14 +100,19 @@ cd src
 python manage.py runserver
 ```
 
-### Tests & Qualité
+### Synchronisation des sources & Tests
 ```bash
+# Synchronisation des sorties récentes (cron horaire) ou complète (2x/jour)
+cd src
+python manage.py sync_sources --latest-only
+python manage.py sync_sources --full-active
+
 # Tests unitaires du microservice (depuis la racine)
 python -m unittest discover -s translator_service/tests -v
 
 # Tests Django sur SQLite en mémoire (sans toucher à PostgreSQL/Supabase)
 cd src
-DATABASE_URL=sqlite:///:memory: python manage.py test -v 2
+DATABASE_URL=sqlite:///:memory: python manage.py test tracker translator -v 2
 
 # Vérification de sécurité production Django
 python manage.py check --deploy
@@ -109,7 +122,8 @@ python manage.py check --deploy
 
 ## 5. Règles d'Architecture & Sécurité à Préserver
 
-- **Isolation utilisateur stricte** : filtrer systématiquement `UserSeries`, `ReadingEntry`, `TranslatedChapter` et `Notification` sur `request.user`.
-- **Zéro hébergement permanent de planches** : ne jamais persister d'images de chapitres dans PostgreSQL, SQLite ou S3.
-- **Sécurité réseau du worker** : toute requête sortante dans `translator_service` doit passer par `validate_public_url` et `_SafePublicHTTPTransport` (blocage IPs privées/metadata et connexion directe à l'IP validée).
+- **Isolation utilisateur stricte** : filtrer systématiquement `UserSeries`, `ReadingEntry`, `TranslatedChapter`, `TranslationUsageEvent` et `Notification` sur `request.user`.
+- **Interface marque blanche & sobre** : ne jamais exposer de noms de sites externes tiers (ex. AniVerse, Asura Scans) ni la mention « IA » dans l'interface utilisateur ; utiliser exclusivement `VF`, `Traduit en avance`, `Traduit` et `Nouveau`.
+- **Zéro hébergement permanent de planches** : ne jamais persister d'images de chapitres dans PostgreSQL, SQLite ou S3 (les planches VF transitent uniquement en RAM via `/api/sources/proxy-image` soumis à une allowlist CDN stricte).
+- **Sécurité réseau du worker** : toute requête sortante dans `translator_service` doit passer par `validate_public_url` et `_SafePublicHTTPTransport` (blocage IPs privées/metadata et connexion directe à l'IP validée) avec limitation de débit par domaine (`DomainRateLimiter`).
 - **Protection XSS & secrets** : passer les configurations JSON aux templates via `json_script` (jamais `|safe`) et signer les accès directs navigateur → worker via `worker_auth.py` sans exposer `TRANSLATOR_API_SECRET`.

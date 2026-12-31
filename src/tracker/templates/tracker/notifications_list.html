@@ -26,8 +26,8 @@
              id="notification-{{ notification.id }}">
             <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex items-center gap-2">
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {% if notification.category == 'CHAPTER_UPDATE' %}bg-primary/20 text-primary{% else %}bg-base-300 text-base-content/70{% endif %}">
-                        {% if notification.category == 'CHAPTER_UPDATE' %}Chapitre{% else %}Système{% endif %}
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {% if notification.category == 'CHAPTER_EARLY_ACCESS' %}bg-primary/20 text-primary{% elif notification.category == 'CHAPTER_UPDATE' %}bg-emerald-500/15 text-emerald-400{% else %}bg-base-300 text-base-content/70{% endif %}">
+                        {% if notification.category == 'CHAPTER_UPDATE' %}VF{% elif notification.category == 'CHAPTER_EARLY_ACCESS' %}Traduit en avance{% else %}Système{% endif %}
                     </span>
                     <span class="text-xs text-base-content/45">{{ notification.created_at|timesdelta }}</span>
                 </div>
