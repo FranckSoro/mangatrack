@@ -24,6 +24,7 @@ LAMA_URL = "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models" / "lama_fp32.onnx"
 
 _lock = threading.Lock()
+_infer_lock = threading.Lock()
 _session = None
 _load_failed = False
 
@@ -144,44 +145,47 @@ def inpaint_with_lama(img_rgb: np.ndarray, mask: np.ndarray) -> Optional[np.ndar
     img_h, img_w = img_rgb.shape[:2]
     result = img_rgb.copy()
 
-    # Group nearby masked text lines into local regions so each floating title/SFX gets one clean pass
-    group_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (65, 65))
+    # Group nearby masked lines of the SAME text block into ONE LaMa call (55x55 prevents
+    # splitting a 4-line block into 4 slow separate LaMa inferences on 2-vCPU VPS!)
+    group_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (55, 55))
     grouped = cv2.dilate((mask > 0).astype(np.uint8) * 255, group_kernel, iterations=1)
     num_labels, _, stats, _ = cv2.connectedComponentsWithStats(grouped, connectivity=8)
 
-    for label in range(1, num_labels):
-        rx = int(stats[label, cv2.CC_STAT_LEFT])
-        ry = int(stats[label, cv2.CC_STAT_TOP])
-        rw = int(stats[label, cv2.CC_STAT_WIDTH])
-        rh = int(stats[label, cv2.CC_STAT_HEIGHT])
-        if rw <= 0 or rh <= 0:
-            continue
+    # Serialize heavy LaMa inferences (1 at a time) so 2 concurrent lightweight OCR/scan threads
+    # NEVER double-allocate LaMa tensors and push a 2 GB VPS into swap thrashing!
+    with _infer_lock:
+        for label in range(1, num_labels):
+            rx = int(stats[label, cv2.CC_STAT_LEFT])
+            ry = int(stats[label, cv2.CC_STAT_TOP])
+            rw = int(stats[label, cv2.CC_STAT_WIDTH])
+            rh = int(stats[label, cv2.CC_STAT_HEIGHT])
+            if rw <= 0 or rh <= 0:
+                continue
 
-        # Build a generous square context crop (at least 512x512 or 1.6x region max dim)
-        cx = rx + rw // 2
-        cy = ry + rh // 2
-        side = max(512, int(max(rw, rh) * 1.55))
-        side = min(side, max(img_w, img_h))
+            # Tight square context crop preserving native sharpness (at least 512x512 or 1.45x region max dim)
+            cx = rx + rw // 2
+            cy = ry + rh // 2
+            side = max(512, int(max(rw, rh) * 1.45))
+            side = min(side, max(img_w, img_h))
 
-        x1 = max(0, cx - side // 2)
-        y1 = max(0, cy - side // 2)
-        x2 = min(img_w, x1 + side)
-        y2 = min(img_h, y1 + side)
-        # Re-adjust x1/y1 if clamped at bottom/right edge
-        x1 = max(0, x2 - side)
-        y1 = max(0, y2 - side)
+            x1 = max(0, cx - side // 2)
+            y1 = max(0, cy - side // 2)
+            x2 = min(img_w, x1 + side)
+            y2 = min(img_h, y1 + side)
+            x1 = max(0, x2 - side)
+            y1 = max(0, y2 - side)
 
-        patch_rgb = result[y1:y2, x1:x2]
-        patch_mask = mask[y1:y2, x1:x2]
-        if np.count_nonzero(patch_mask) == 0:
-            continue
+            patch_rgb = result[y1:y2, x1:x2]
+            patch_mask = mask[y1:y2, x1:x2]
+            if np.count_nonzero(patch_mask) == 0:
+                continue
 
-        reconstructed = _run_lama_patch(session, patch_rgb, patch_mask)
+            reconstructed = _run_lama_patch(session, patch_rgb, patch_mask)
 
-        # Blend reconstructed pixels strictly inside the mask (with 2px feather for seamless edges)
-        alpha = cv2.GaussianBlur((patch_mask > 0).astype(np.float32), (5, 5), 0)
-        alpha = np.clip(alpha * 1.25, 0.0, 1.0)[..., None]
-        blended = (reconstructed.astype(np.float32) * alpha + patch_rgb.astype(np.float32) * (1.0 - alpha))
-        result[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
+            # Blend reconstructed pixels strictly inside the mask with crisp 1px feather (no muddy halo)
+            alpha = cv2.GaussianBlur((patch_mask > 0).astype(np.float32), (3, 3), 0)
+            alpha = np.clip(alpha * 1.30, 0.0, 1.0)[..., None]
+            blended = (reconstructed.astype(np.float32) * alpha + patch_rgb.astype(np.float32) * (1.0 - alpha))
+            result[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
 
     return result

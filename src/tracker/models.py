@@ -118,7 +118,9 @@ class UserSeries(models.Model):
         return f"{self.user.username} - {self.series.title}"
 
     def last_chapter_read(self) -> Decimal:
-        """Dernier chapitre lu (calculé via ORM, supporte les décimaux ex. 12.5)."""
+        """Dernier chapitre lu (réutilise l'annotation ORM `last_chapter` si présente pour éviter tout N+1)."""
+        if hasattr(self, 'last_chapter'):
+            return self.last_chapter if self.last_chapter is not None else Decimal('0')
         entry = self.reading_entries.order_by('-chapter_number').first()
         return entry.chapter_number if entry else Decimal('0')
 
@@ -135,7 +137,9 @@ class UserSeries(models.Model):
         return self.source_url_template.replace('{chapter}', nxt)
 
     def total_chapters_read(self):
-        """Nombre total de chapitres lus"""
+        """Nombre total de chapitres lus (réutilise l'annotation `chapters_read_count` si disponible)."""
+        if hasattr(self, 'chapters_read_count') and self.chapters_read_count is not None:
+            return self.chapters_read_count
         return self.reading_entries.count()
 
 

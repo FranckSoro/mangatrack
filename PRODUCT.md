@@ -3,57 +3,45 @@
 ## Users
 
 **Primary users:**
-- Manga, manhwa, and manhua enthusiasts who read regularly
-- Ages 18-35, tech-savvy, comfortable with web applications
-- Value organization and tracking of their reading progress
-- Often read across multiple platforms and devices
+- Manga, manhwa, and manhua enthusiasts who read regularly across languages (EN, KO, JA, ZH -> FR and European languages)
+- Ages 18-35, tech-savvy, comfortable with web applications on mobile and desktop
+- Value effortless tracking of reading progress and instant access to translated chapters
 
 **Secondary users:**
-- Casual readers who want to remember what they've read
-- People discovering new series and wanting recommendations
+- Casual readers who want a clean personal bookshelf to remember where they stopped
 
 ## Product Purpose
 
-MangaTrack is a personal reading tracker for manga, manhwa, and manhua. Users can:
-- Add series to their personal library
-- Track which chapters they've read
-- Rate and review series
-- Organize by status (reading, completed, paused, dropped)
-- Discover reading sites
+MangaTrack combines two tightly integrated pillars:
+1. **Personal Reading Tracker (`tracker`)**:
+   - Import series in 1 click via AniList GraphQL or add manually
+   - Track read chapters (including decimal chapters like `12.5`), favorites, status, and ratings (1-10)
+   - Resume reading immediately from the dashboard spotlight or library cards
+2. **Ephemeral Chapter Translator & Progressive Reader (`translator` + `translator_service`)**:
+   - Paste a chapter URL or import local pages to read in a fullscreen AniVerse-style Webtoon/Manga reader
+   - Real-time ONNX bubble detection, OCR, contextual LLM/MT translation, bubble cleaning, and comic typesetting
+   - Automatically syncs translated chapters with the user's MangaTrack library and reading progress
+   - **Zero permanent image hosting**: no manga images are stored in PostgreSQL or S3
 
-**Core value proposition:** Never lose track of your reading progress again.
-
-## Register
-
-product
+**Core value proposition:** Read and track any manga or webtoon seamlessly in your language without ever losing your place.
 
 ## Anti-references
 
-- **Not a social network:** No public profiles, no sharing, no social features
-- **Not a discovery platform:** No algorithmic recommendations, no trending lists
-- **Not a reading app:** No built-in reader, no chapter hosting
-- **Not a database:** No exhaustive metadata, no community editing
-- **Not SaaS-cream:** Avoid generic SaaS aesthetics (navy blue, white cards, subtle gradients)
-- **Not anime-focused:** This is for manga/manhwa/manhua, not anime
+- **Not a social network:** No public profiles, comments, or community feeds
+- **Not a permanent scan archive:** Zero permanent server storage of chapter images (ephemeral RAM + browser IndexedDB only)
+- **Not SaaS-cream:** Dark-first Obsidian & Vermilion scan-platform aesthetic, not generic corporate cards
+- **Not anime-focused:** Built specifically for manga, manhwa, manhua, and webtoon strips
 
 ## Strategic Principles
 
-1. **Personal first:** The app is for one person's use. Design for privacy and personalization.
-2. **Speed over completeness:** Quick entry, quick tracking, quick access.
-3. **Visual clarity:** Cover images are the primary visual anchor. Make them prominent.
-4. **Progress visibility:** Reading progress should be immediately visible and satisfying.
-5. **Minimal friction:** Adding a series or marking a chapter read should take seconds.
-
-## Brand Personality
-
-- **Tone:** Personal, efficient, slightly playful
-- **Voice:** Direct, helpful, unpretentious
-- **Vibe:** Like a well-organized personal bookshelf
+1. **Personal & private first:** Every library entry and translation history item is strictly scoped to the authenticated user.
+2. **Speed & progressive feedback:** Early pages render first (`[1, 1, 2, 3, 4]` startup ramp) while subsequent strips prefetch in the background.
+3. **Visual clarity:** Posters and clean fullscreen strips are the primary visual anchors; chrome auto-hides while scrolling.
+4. **Zero-friction sync:** Translating a chapter automatically links or imports the series via AniList and updates chapter progress.
 
 ## Technical Constraints
 
-- Django templates (no SPA, no React)
+- Django 6 server-rendered templates + HTMX + focused vanilla JS modules (no SPA bundler required)
 - Tailwind CSS + DaisyUI
-- Mobile-first responsive design
-- Light/dark theme support
-- No external dependencies beyond Tailwind/DaisyUI
+- Standalone FastAPI + ONNX Runtime worker (`translator_service`) authenticated via stateless HMAC tokens
+- Mobile-first responsive design with dark/light/sepia reader themes

@@ -1,9 +1,12 @@
 from pathlib import Path
+import importlib.util
 import os
 import shutil
+import sys
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+TESTING = 'test' in sys.argv or 'pytest' in sys.modules
 
 env = environ.Env(DEBUG=(bool, False))
 environ.Env.read_env(BASE_DIR / "config" / '.env')
@@ -27,6 +30,10 @@ for _host in ALLOWED_HOSTS:
 if os.getenv('VERCEL') and 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
 
+# Respect HTTPS forwarded by Caddy / reverse proxy in production
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
+
 DJANGO_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -37,9 +44,8 @@ DJANGO_APPS = [
 ]
 
 THIRD_PARTY_APPS = [
-     "tailwind",
-     "theme",
-     "storages",
+    "theme",
+    "storages",
 ]
 
 LOCAL_APPS = [
@@ -48,8 +54,10 @@ LOCAL_APPS = [
 ]
 
 if DEBUG and not os.getenv('VERCEL'):
-    # Add django_browser_reload only in local dev (never on Vercel serverless where SSE times out at 300s)
-    THIRD_PARTY_APPS += ["django_browser_reload"]
+    # Load dev-only tooling (`django-tailwind` CLI + `django_browser_reload`) only when installed locally
+    for _dev_app in ("tailwind", "django_browser_reload"):
+        if importlib.util.find_spec(_dev_app) is not None:
+            THIRD_PARTY_APPS.append(_dev_app)
     
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -65,7 +73,7 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-if DEBUG and not os.getenv('VERCEL'):
+if DEBUG and not os.getenv('VERCEL') and importlib.util.find_spec("django_browser_reload") is not None:
     MIDDLEWARE.insert(2, "django_browser_reload.middleware.BrowserReloadMiddleware")
 
 ROOT_URLCONF = 'config.urls'
@@ -131,17 +139,35 @@ STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [BASE_DIR / 'static',]
 
+# Fichiers médias (AWS S3 si configuré, sinon stockage local propre)
+MEDIA_ROOT = BASE_DIR.parent / env('MEDIA_ROOT', default='mediafiles')
+if AWS_STORAGE_BUCKET_NAME:
+    DEFAULT_FILE_STORAGE_BACKEND = "storages.backends.s3boto3.S3Boto3Storage"
+    MEDIA_URL = f"https://{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com/"
+else:
+    DEFAULT_FILE_STORAGE_BACKEND = "django.core.files.storage.FileSystemStorage"
+    MEDIA_URL = env('MEDIA_URL', default='/media/')
+
 # Storage (Django 4.2+)
 STORAGES = {
     "default": {
-        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "BACKEND": DEFAULT_FILE_STORAGE_BACKEND,
     },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
 }
 
-MEDIA_URL = f"https://{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com/"
+# Durcissement sécurité en production (manage.py check --deploy)
+if not DEBUG:
+    SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=not TESTING)
+    SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=True)
+    CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=True)
+    SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=31536000)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', default=True)
+    SECURE_HSTS_PRELOAD = env.bool('SECURE_HSTS_PRELOAD', default=True)
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
 
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
@@ -170,7 +196,9 @@ SITE_URL = env('SITE_URL', default='http://127.0.0.1:8000')
 
 # Microservice de traduction open-source (0 € d'API, zéro stockage d'images)
 TRANSLATOR_SERVICE_URL = env('TRANSLATOR_SERVICE_URL', default='http://127.0.0.1:8001')
-# Optionnel en production (ex. https://votre-space.hf.space) : permet au navigateur d'appeler
-# directement /api/translate-page sans subir le timeout 10s des fonctions serverless Vercel Hobby.
+# Optionnel en production (ex. https://worker.votredomaine.com) : permet au navigateur d'appeler
+# directement le worker avec un jeton HMAC signé sans saturer les threads Django / fonctions Vercel.
 TRANSLATOR_PUBLIC_URL = env('TRANSLATOR_PUBLIC_URL', default='').rstrip('/')
-TRANSLATOR_SERVICE_TIMEOUT = env.int('TRANSLATOR_SERVICE_TIMEOUT', default=150)
+TRANSLATOR_API_SECRET = env('TRANSLATOR_API_SECRET', default='')
+_DEFAULT_WORKER_TIMEOUT = 55 if os.getenv('VERCEL') else 90
+TRANSLATOR_SERVICE_TIMEOUT = env.int('TRANSLATOR_SERVICE_TIMEOUT', default=_DEFAULT_WORKER_TIMEOUT)

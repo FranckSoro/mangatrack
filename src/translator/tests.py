@@ -304,3 +304,223 @@ class TranslatorAppTests(TestCase):
         )
         self.assertEqual(r3.status_code, 200)
         self.assertTrue(r3.json()['rendered_on_image'])
+
+    def test_reader_escapes_script_breakout_in_cached_extract_json(self):
+        from django.core.cache import cache
+
+        malicious_title = "</script><script>window.__xss=1</script>"
+        entry = TranslatedChapter.objects.create(
+            user=self.user,
+            series=self.series,
+            source_mode='url',
+            source_url='https://example.com/ch-99',
+            source_site='example.com',
+            title=malicious_title,
+            chapter_number=99,
+            source_lang='en',
+            target_lang='fr',
+            pages_count=1,
+        )
+        cache.set(
+            f"mt_extract:{entry.id}",
+            {
+                'title': malicious_title,
+                'pages': [{'index': 1, 'url': 'https://example.com/p1.jpg'}],
+            },
+            timeout=300,
+        )
+        resp = self.client.get(reverse('translator:reader', args=[entry.id]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertNotIn('</script><script>window.__xss=1', html)
+        self.assertIn('id="mt-initial-extract"', html)
+        self.assertIn('\\u003C/script\\u003E', html)
+
+    @override_settings(
+        TRANSLATOR_API_SECRET='django-worker-shared-hmac-secret-2026',
+        TRANSLATOR_PUBLIC_URL='https://worker.mangatrack.example',
+    )
+    @patch('translator.views.httpx.Client')
+    def test_worker_hmac_token_never_exposes_raw_secret_and_signs_requests(self, mock_client_cls):
+        entry = TranslatedChapter.objects.create(
+            user=self.user,
+            series=self.series,
+            source_mode='url',
+            source_url='https://example.com/ch-100',
+            source_site='example.com',
+            title='Solo Leveling Ch. 100',
+            chapter_number=100,
+            source_lang='en',
+            target_lang='fr',
+            pages_count=1,
+        )
+        resp = self.client.get(reverse('translator:reader', args=[entry.id]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        # Raw secret must NEVER appear in rendered HTML
+        self.assertNotIn('django-worker-shared-hmac-secret-2026', html)
+        self.assertIn('translatorAuthToken', html)
+
+        # Server-to-server proxy must attach X-Translator-Token header
+        mock_client = mock_client_cls.return_value.__enter__.return_value
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {'bubbles_count': 0, 'bubbles': []}
+        mock_client.post.return_value = mock_resp
+
+        proxy_resp = self.client.post(
+            reverse('translator:api_scan_page'),
+            data=json.dumps({'image_url': 'https://example.com/p1.jpg'}),
+            content_type='application/json',
+        )
+        self.assertEqual(proxy_resp.status_code, 200)
+        sent_headers = mock_client.post.call_args.kwargs.get('headers', {})
+        self.assertIn('X-Translator-Token', sent_headers)
+        self.assertNotEqual(sent_headers['X-Translator-Token'], 'django-worker-shared-hmac-secret-2026')
+
+    def test_translator_home_groups_chapters_by_series_and_supports_series_delete(self):
+        for ch_num in range(21, 26):
+            TranslatedChapter.objects.create(
+                user=self.user,
+                series=self.series,
+                source_mode='url',
+                source_url=f'https://asurascans.com/comics/solo-leveling/chapter/{ch_num}',
+                source_site='asurascans.com',
+                title=f'Solo Leveling Ch. {ch_num}',
+                chapter_number=ch_num,
+                source_lang='en',
+                target_lang='fr',
+                pages_count=18,
+            )
+        orphan = TranslatedChapter.objects.create(
+            user=self.user,
+            series=None,
+            source_mode='upload',
+            title='Planche locale test',
+            source_lang='ja',
+            target_lang='fr',
+            pages_count=3,
+        )
+
+        resp = self.client.get(reverse('translator:home'))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        # 5 chapters of Solo Leveling collapse into ONE single series card
+        self.assertEqual(html.count(f'id="series-hist-card-{self.series.id}"'), 1)
+        self.assertIn('5 ch.', html)
+        self.assertIn('+ Ch. 26', html)
+        self.assertIn('https://asurascans.com/comics/solo-leveling/chapter/26', html)
+        self.assertIn('id="orphan-history-box"', html)
+
+        # Fetch-based series history cleanup deletes only that series' translation history (not library or orphans)
+        latest_entry = TranslatedChapter.objects.filter(user=self.user, series=self.series).first()
+        del_resp = self.client.post(
+            reverse('translator:delete_history', args=[latest_entry.id]),
+            {'scope': 'series'},
+            HTTP_X_REQUESTED_WITH='fetch',
+        )
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertEqual(del_resp.json()['deleted_count'], 5)
+        self.assertEqual(TranslatedChapter.objects.filter(user=self.user, series=self.series).count(), 0)
+        self.assertTrue(TranslatedChapter.objects.filter(id=orphan.id).exists())
+        self.assertTrue(UserSeries.objects.filter(id=self.user_series.id).exists())
+
+    def test_canonical_resolver_synonyms_chapter_filter_and_lossless_merge(self):
+        from decimal import Decimal
+        from tracker.catalog_resolver import resolve_series_metadata
+        from translator.library_sync import repair_incomplete_series
+
+        # 1. AniList synonym resolution ("Iron-Blooded Sword Hound" -> "Revenge of the Baskerville Bloodhound")
+        # while penalizing a finished 12-chapter homonym when reading Ch. 190
+        fake_anilist_results = [
+            {
+                'source': 'anilist',
+                'anilist_id': 111,
+                'title': 'Revenge of the Iron Sword',
+                'all_titles': ['Revenge of the Iron Sword'],
+                'series_type': 'manga',
+                'author': 'Short Author',
+                'total_chapters': 12,
+                'anilist_status': 'FINISHED',
+                'cover_url': 'https://cdn.example/short.jpg',
+                'banner_url': '',
+                'synopsis': 'Short manga.',
+                'genres': ['Action'],
+            },
+            {
+                'source': 'anilist',
+                'anilist_id': 164980,
+                'title': 'Revenge of the Baskerville Bloodhound',
+                'alt_title': 'Cheolhyeolgeomga Sanyanggaeui Hoegwi',
+                'all_titles': [
+                    'Revenge of the Baskerville Bloodhound',
+                    'Cheolhyeolgeomga Sanyanggaeui Hoegwi',
+                    'Revenge of the Iron-Blooded Sword Hound',
+                ],
+                'series_type': 'manhwa',
+                'author': 'Geombul, 레고밟았어',
+                'total_chapters': None,
+                'anilist_status': 'RELEASING',
+                'cover_url': 'https://s4.anilist.co/cover/baskerville.jpg',
+                'banner_url': 'https://s4.anilist.co/banner/baskerville.jpg',
+                'synopsis': 'Vikir returns from the guillotine.',
+                'genres': ['Action', 'Fantasy'],
+            },
+        ]
+        resolved = resolve_series_metadata(
+            'Revenge of the Iron-Blooded Sword Hound',
+            chapter_number=Decimal('190'),
+            anilist_search_fn=lambda q, per_page=8: fake_anilist_results,
+        )
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved['anilist_id'], 164980)
+        self.assertEqual(resolved['title'], 'Revenge of the Baskerville Bloodhound')
+
+        # 2. Lossless repair & merge when an incomplete shell resolves to an anilist_id already in DB
+        canonical = Series.objects.create(
+            anilist_id=164980,
+            title='Revenge of the Baskerville Bloodhound',
+            series_type='manhwa',
+            author='Geombul',
+            cover_external_url='https://s4.anilist.co/cover/baskerville.jpg',
+            created_by=self.user,
+        )
+        shell = Series.objects.create(
+            title='Revenge of the Iron-Blooded Sword Hound',
+            series_type='manhwa',
+            author='',
+            cover_external_url='',
+            created_by=self.user,
+        )
+        shell_us = UserSeries.objects.create(
+            user=self.user,
+            series=shell,
+            status='en_cours',
+            is_favorite=True,
+            source_url_template='https://asurascans.com/comics/revenge/chapter/{chapter}',
+        )
+        ReadingEntry.objects.create(user_series=shell_us, chapter_number=Decimal('190'))
+        tc = TranslatedChapter.objects.create(
+            user=self.user,
+            series=shell,
+            source_mode='url',
+            source_url='https://asurascans.com/comics/revenge/chapter/190',
+            title='Revenge Ch. 190',
+            chapter_number=Decimal('190'),
+            source_lang='en',
+            target_lang='fr',
+            pages_count=24,
+        )
+
+        with patch('translator.library_sync.search_anilist_manga', return_value=fake_anilist_results):
+            merged_series, was_repaired = repair_incomplete_series(shell, force=True)
+
+        self.assertTrue(was_repaired)
+        self.assertEqual(merged_series.pk, canonical.pk)
+        self.assertFalse(Series.objects.filter(pk=shell.pk).exists())
+        tc.refresh_from_db()
+        self.assertEqual(tc.series_id, canonical.pk)
+        merged_us = UserSeries.objects.get(user=self.user, series=canonical)
+        self.assertTrue(merged_us.is_favorite)
+        self.assertEqual(merged_us.source_url_template, 'https://asurascans.com/comics/revenge/chapter/{chapter}')
+        self.assertTrue(ReadingEntry.objects.filter(user_series=merged_us, chapter_number=Decimal('190')).exists())

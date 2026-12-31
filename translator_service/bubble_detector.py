@@ -170,11 +170,16 @@ def _nms_regions(regions: List[ComicRegion], iou_thresh: float = 0.5, contain_th
             iy2 = min(cand.y2, ex.y2)
             h_ov = max(0, ix2 - ix1) / max(1.0, float(min(cand.w, ex.w)))
             v_ov = max(0, iy2 - iy1) / max(1.0, float(min(cand.h, ex.h)))
-            is_tile_split_same = (h_ov >= 0.72 and v_ov >= 0.25 and abs(cand.x1 - ex.x1) < 60 and abs(cand.x2 - ex.x2) < 60)
+            is_tile_split_same = (
+                h_ov >= 0.65
+                and v_ov >= 0.20
+                and abs(cand.x1 - ex.x1) < 75
+                and abs(cand.x2 - ex.x2) < 75
+            )
 
             if iou > iou_thresh or cont > contain_thresh or is_tile_split_same:
-                # Union the overlapping halves so a tile-clipped bubble becomes 100% complete!
-                if is_tile_split_same or iou > iou_thresh:
+                # Union overlapping halves OR expand when a larger enclosing box absorbs a higher-scored sub-line
+                if is_tile_split_same or iou > iou_thresh or (cand.w * cand.h > ex.w * ex.h and cont > 0.80):
                     ex.x1 = min(ex.x1, cand.x1)
                     ex.y1 = min(ex.y1, cand.y1)
                     ex.x2 = max(ex.x2, cand.x2)
@@ -184,6 +189,32 @@ def _nms_regions(regions: List[ComicRegion], iou_thresh: float = 0.5, contain_th
                 break
         if not merged:
             kept.append(cand)
+
+    # Second pass: prune sub-boxes stranded inside an expanded same-kind parent box,
+    # and drop low-score `text_free` duplicates already covered by a `text_bubble`.
+    if len(kept) > 1:
+        pruned: List[ComicRegion] = []
+        kept_by_area = sorted(kept, key=lambda r: (0 if r.kind == "text_bubble" else 1, -(r.w * r.h), -r.score))
+        for cand in kept_by_area:
+            redundant = False
+            cand_area = max(1, cand.w * cand.h)
+            for ex in pruned:
+                ix1, iy1 = max(cand.x1, ex.x1), max(cand.y1, ex.y1)
+                ix2, iy2 = min(cand.x2, ex.x2), min(cand.y2, ex.y2)
+                if ix2 <= ix1 or iy2 <= iy1:
+                    continue
+                cov = ((ix2 - ix1) * (iy2 - iy1)) / float(cand_area)
+                if cand.kind == ex.kind and cov >= 0.85:
+                    ex.score = max(ex.score, cand.score)
+                    redundant = True
+                    break
+                if cand.kind == "text_free" and ex.kind == "text_bubble" and cov >= 0.75:
+                    redundant = True
+                    break
+            if not redundant:
+                pruned.append(cand)
+        kept = pruned
+
     return kept
 
 
@@ -198,8 +229,7 @@ def _detect_tile(
     has_bottom_cut: bool = False,
 ) -> List[ComicRegion]:
     th, tw = tile_rgb.shape[:2]
-    resized = cv2.resize(tile_rgb, (640, 640), interpolation=cv2.INTER_LINEAR)
-    inp = np.transpose(resized.astype(np.float32) / 255.0, (2, 0, 1))[None, ...]
+    inp = cv2.dnn.blobFromImage(tile_rgb, 1.0 / 255.0, (640, 640), swapRB=False, crop=False)
     sizes = np.array([[tw, th]], dtype=np.int64)
 
     labels, boxes, scores = session.run(None, {"images": inp, "orig_target_sizes": sizes})
@@ -217,9 +247,9 @@ def _detect_tile(
         ly1 = float(box[1])
         ly2 = float(box[3])
         # Skip boxes clipped right against an internal vertical tile cut (the overlapping neighbor tile sees them whole!)
-        if has_top_cut and ly1 <= 6.0 and (ly2 - ly1) < 220:
+        if has_top_cut and ly1 <= 8.0 and (ly2 - ly1) < 260:
             continue
-        if has_bottom_cut and ly2 >= th - 6.0 and (ly2 - ly1) < 220:
+        if has_bottom_cut and ly2 >= th - 8.0 and (ly2 - ly1) < 260:
             continue
         x1 = max(0, min(full_w, int(round(float(box[0])))))
         y1 = max(0, min(full_h, int(round(ly1)) + y_offset))
@@ -230,7 +260,11 @@ def _detect_tile(
     return out
 
 
-def detect_comic_regions(img_rgb: np.ndarray, score_thresh: float = 0.42) -> Optional[List[ComicRegion]]:
+def detect_comic_regions(
+    img_rgb: np.ndarray,
+    score_thresh: float = 0.42,
+    cancel_event: Optional[threading.Event] = None,
+) -> Optional[List[ComicRegion]]:
     """
     Detect comic speech bubbles and text zones across a manga page or tall webtoon strip.
     Returns None if the detector model is unavailable.
@@ -240,30 +274,42 @@ def detect_comic_regions(img_rgb: np.ndarray, score_thresh: float = 0.42) -> Opt
         return None
 
     img_h, img_w = img_rgb.shape[:2]
-    if img_h <= 2600:
+    # Balance small-bubble accuracy & VPS CPU speed: pages up to 2850px tall (e.g. 1120x2650 resized
+    # manga/webtoon strips) run in 1 pass instead of 2; taller strips use 2500px overlapping tiles.
+    if img_h <= 2850:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected during bubble detection")
         return _nms_regions(_detect_tile(session, img_rgb, 0, img_w, img_h, score_thresh))
 
-    tile_h = 2400
-    overlap = 320
+    tile_h = 2500
+    overlap = 260
     step = tile_h - overlap
     all_regions: List[ComicRegion] = []
 
     y = 0
     while y < img_h:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected during bubble detection")
+        # If the remaining tail beyond this tile is tiny (<220px), shift this final full-height tile
+        # to end at img_h — avoids an extra 1.2s RT-DETR pass on a vertically stretched sliver!
+        if y > 0 and (img_h - (y + tile_h)) > 0 and (img_h - (y + tile_h)) < 220:
+            y = max(0, img_h - tile_h)
         y2 = min(img_h, y + tile_h)
         tile = img_rgb[y:y2, :]
-        all_regions.extend(
-            _detect_tile(
-                session,
-                tile,
-                y,
-                img_w,
-                img_h,
-                score_thresh,
-                has_top_cut=(y > 0),
-                has_bottom_cut=(y2 < img_h),
+        # Skip completely blank/solid spacer tiles (common in webtoons) for free speedup
+        if float(np.std(tile[::16, ::16])) >= 4.0:
+            all_regions.extend(
+                _detect_tile(
+                    session,
+                    tile,
+                    y,
+                    img_w,
+                    img_h,
+                    score_thresh,
+                    has_top_cut=(y > 0),
+                    has_bottom_cut=(y2 < img_h),
+                )
             )
-        )
         if y2 >= img_h:
             break
         y += step

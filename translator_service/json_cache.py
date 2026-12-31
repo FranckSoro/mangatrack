@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 import zlib
@@ -29,39 +30,57 @@ class SharedJsonTranslationCache:
         ttl_seconds: int = 14 * 24 * 3600,
         max_entries: int = 10000,
     ):
-        default_path = os.getenv("JSON_CACHE_DB_PATH") or str(Path("/tmp") / "mt_json_cache.db")
+        default_path = os.getenv("JSON_CACHE_DB_PATH") or str(Path(tempfile.gettempdir()) / "mt_json_cache.db")
         self.db_path = db_path or default_path
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
         self._lock = threading.Lock()
+        self._conn: Optional[sqlite3.Connection] = None
         self._write_count = 0
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    def _get_conn_locked(self) -> sqlite3.Connection:
+        if self._conn is None:
+            conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn = conn
+        return self._conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _init_db(self) -> None:
         try:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
             with self._lock:
-                with closing(self._connect()) as conn:
-                    with conn:
-                        conn.execute(
-                            """
-                            CREATE TABLE IF NOT EXISTS page_translations (
-                                cache_key TEXT PRIMARY KEY,
-                                payload BLOB NOT NULL,
-                                created_at REAL NOT NULL,
-                                last_access REAL NOT NULL
-                            )
-                            """
+                conn = self._get_conn_locked()
+                with conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS page_translations (
+                            cache_key TEXT PRIMARY KEY,
+                            payload BLOB NOT NULL,
+                            created_at REAL NOT NULL,
+                            last_access REAL NOT NULL
                         )
-                        conn.execute(
-                            "CREATE INDEX IF NOT EXISTS idx_page_tr_access ON page_translations(last_access)"
-                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_page_tr_access ON page_translations(last_access)"
+                    )
         except Exception as exc:
             logger.warning("Could not initialize shared JSON cache at %s (%s).", self.db_path, exc)
 
@@ -73,7 +92,7 @@ class SharedJsonTranslationCache:
         skip_free_text: bool,
     ) -> str:
         norm_url = (image_url or "").split("#", 1)[0].strip()
-        raw = f"v1|{norm_url}|{(source_lang or 'auto').strip().lower()}|{(target_lang or 'fr').strip().lower()}|{int(bool(skip_free_text))}"
+        raw = f"v5|{norm_url}|{(source_lang or 'auto').strip().lower()}|{(target_lang or 'fr').strip().lower()}|{int(bool(skip_free_text))}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def get(
@@ -89,18 +108,21 @@ class SharedJsonTranslationCache:
         now = time.time()
         try:
             with self._lock:
-                with closing(self._connect()) as conn:
+                conn = self._get_conn_locked()
+                row = conn.execute(
+                    "SELECT payload, created_at, last_access FROM page_translations WHERE cache_key = ?",
+                    (key,),
+                ).fetchone()
+                if not row:
+                    return None
+                blob, created_at, last_access = row
+                if now - float(created_at) > self.ttl_seconds:
                     with conn:
-                        row = conn.execute(
-                            "SELECT payload, created_at FROM page_translations WHERE cache_key = ?",
-                            (key,),
-                        ).fetchone()
-                        if not row:
-                            return None
-                        blob, created_at = row
-                        if now - float(created_at) > self.ttl_seconds:
-                            conn.execute("DELETE FROM page_translations WHERE cache_key = ?", (key,))
-                            return None
+                        conn.execute("DELETE FROM page_translations WHERE cache_key = ?", (key,))
+                    return None
+                # Avoid write transaction on every sub-second read hit; refresh LRU timestamp every 5 min
+                if now - float(last_access) >= 300.0:
+                    with conn:
                         conn.execute(
                             "UPDATE page_translations SET last_access = ? WHERE cache_key = ?",
                             (now, key),
@@ -134,22 +156,22 @@ class SharedJsonTranslationCache:
                 level=6,
             )
             with self._lock:
-                with closing(self._connect()) as conn:
-                    with conn:
-                        conn.execute(
-                            """
-                            INSERT INTO page_translations (cache_key, payload, created_at, last_access)
-                            VALUES (?, ?, ?, ?)
-                            ON CONFLICT(cache_key) DO UPDATE SET
-                                payload = excluded.payload,
-                                created_at = excluded.created_at,
-                                last_access = excluded.last_access
-                            """,
-                            (key, blob, now, now),
-                        )
-                        self._write_count += 1
-                        if self._write_count % 50 == 0:
-                            self._prune_locked(conn, now)
+                conn = self._get_conn_locked()
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO page_translations (cache_key, payload, created_at, last_access)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(cache_key) DO UPDATE SET
+                            payload = excluded.payload,
+                            created_at = excluded.created_at,
+                            last_access = excluded.last_access
+                        """,
+                        (key, blob, now, now),
+                    )
+                    self._write_count += 1
+                    if self._write_count % 50 == 0:
+                        self._prune_locked(conn, now)
         except Exception as exc:
             logger.debug("Shared JSON cache write error: %s", exc)
 
@@ -174,8 +196,8 @@ class SharedJsonTranslationCache:
     def stats(self) -> Dict[str, Any]:
         try:
             with self._lock:
-                with closing(self._connect()) as conn:
-                    count = conn.execute("SELECT COUNT(*) FROM page_translations").fetchone()[0]
+                conn = self._get_conn_locked()
+                count = conn.execute("SELECT COUNT(*) FROM page_translations").fetchone()[0]
             size_kb = round(Path(self.db_path).stat().st_size / 1024.0, 1) if Path(self.db_path).exists() else 0.0
             return {"entries": int(count), "size_kb": size_kb}
         except Exception:

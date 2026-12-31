@@ -1,7 +1,9 @@
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 import json
 import os
 import re
+import threading
 
 import httpx
 from django.conf import settings
@@ -13,9 +15,10 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
-from tracker.models import ReadingEntry, Series, UserSeries, format_chapter_value
+from tracker.models import ReadingEntry, UserSeries, format_chapter_value
 from .library_sync import record_chapter_progress, resolve_or_create_user_series, url_series_key
 from .models import TranslatedChapter
+from .worker_auth import build_translator_token, build_worker_headers
 
 
 def derive_chapter_url_template(source_url: str, chapter_number) -> str:
@@ -66,6 +69,30 @@ def _sync_series_bridge(
         user_series.save(update_fields=updated_fields)
 
 
+_REAL_HTTPX_CLIENT = httpx.Client
+_WORKER_POOL_LOCK = threading.Lock()
+_SHARED_WORKER_CLIENT: httpx.Client | None = None
+
+
+@contextmanager
+def _borrow_worker_client(timeout: httpx.Timeout):
+    """
+    Reuse a persistent Keep-Alive HTTP connection pool between Django and `translator_service`,
+    while remaining 100% transparent when `translator.views.httpx.Client` is mocked in tests.
+    """
+    global _SHARED_WORKER_CLIENT
+    if httpx.Client is not _REAL_HTTPX_CLIENT:
+        with httpx.Client(timeout=timeout) as mocked_client:
+            yield mocked_client
+        return
+    if _SHARED_WORKER_CLIENT is None or _SHARED_WORKER_CLIENT.is_closed:
+        with _WORKER_POOL_LOCK:
+            if _SHARED_WORKER_CLIENT is None or _SHARED_WORKER_CLIENT.is_closed:
+                _SHARED_WORKER_CLIENT = _REAL_HTTPX_CLIENT(
+                    timeout=timeout,
+                    limits=httpx.Limits(max_keepalive_connections=16, max_connections=32, keepalive_expiry=60.0),
+                )
+    yield _SHARED_WORKER_CLIENT
 def _worker_url(path: str) -> str:
     base = (
         os.getenv('TRANSLATOR_SERVICE_URL')
@@ -74,30 +101,190 @@ def _worker_url(path: str) -> str:
     return f"{base}{path}"
 
 
-def _worker_timeout() -> float:
-    return float(getattr(settings, 'TRANSLATOR_SERVICE_TIMEOUT', 60))
+def _worker_timeout(read_timeout: float | None = None) -> httpx.Timeout:
+    default_read = float(getattr(settings, 'TRANSLATOR_SERVICE_TIMEOUT', 90))
+    read_s = float(read_timeout) if read_timeout is not None else default_read
+    return httpx.Timeout(connect=10.0, read=read_s, write=25.0, pool=10.0)
+
+
+def _extract_worker_error(resp: httpx.Response, fallback: str) -> tuple[str, bool]:
+    detail = {}
+    try:
+        detail = resp.json().get('detail', {})
+    except Exception:
+        pass
+    msg = detail.get('message') if isinstance(detail, dict) else str(detail or fallback)
+    blocked = bool(detail.get('blocked')) if isinstance(detail, dict) else False
+    return msg, blocked
+
+
+def _proxy_worker_request(
+    worker_path: str,
+    *,
+    json_payload: dict | None = None,
+    files: dict | None = None,
+    form_data: dict | None = None,
+    timeout_msg: str = 'Délai dépassé lors du traitement par le moteur de traduction.',
+    subject: str = 'server',
+) -> JsonResponse:
+    """Proxy unifié (JSON ou multipart) vers `translator_service` avec jeton HMAC et timeouts bornés."""
+    headers = build_worker_headers(subject=subject)
+    req_kwargs = {'headers': headers} if headers else {}
+    timeout = _worker_timeout()
+    try:
+        with _borrow_worker_client(timeout) as client:
+            if json_payload is not None:
+                resp = client.post(_worker_url(worker_path), json=json_payload, timeout=timeout, **req_kwargs)
+            else:
+                resp = client.post(_worker_url(worker_path), files=files, data=form_data, timeout=timeout, **req_kwargs)
+    except httpx.ConnectError:
+        return JsonResponse(
+            {'error': 'Moteur de traduction hors ligne.', 'worker_offline': True},
+            status=503,
+        )
+    except httpx.TimeoutException:
+        return JsonResponse({'error': timeout_msg}, status=504)
+    except httpx.HTTPError as exc:
+        return JsonResponse({'error': f'Erreur de communication avec le moteur : {exc}'}, status=502)
+
+    if resp.status_code >= 400:
+        msg, _ = _extract_worker_error(resp, 'Erreur de traduction.')
+        return JsonResponse({'error': msg}, status=resp.status_code)
+
+    try:
+        return JsonResponse(resp.json())
+    except ValueError:
+        return JsonResponse(
+            {'error': 'Réponse invalide du moteur de traduction (redémarrage en cours, réessayez).'},
+            status=502,
+        )
+
+
+def _build_grouped_translation_history(user, user_series_list):
+    """
+    Regroupe l'historique de traduction par série (trié par dernière activité) pour éviter
+    une liste plate infinie quand l'utilisateur enchaîne les chapitres d'un même manga/manhwa.
+    """
+    recent_entries = list(
+        TranslatedChapter.objects.filter(user=user)
+        .select_related('series')
+        .order_by('-last_opened_at')[:150]
+    )
+    us_by_series_id = {us.series_id: us for us in user_series_list}
+
+    groups_by_series: dict[int, dict] = {}
+    ordered_groups: list[dict] = []
+    orphan_chapters: list[TranslatedChapter] = []
+
+    for item in recent_entries:
+        if item.series_id and item.series:
+            grp = groups_by_series.get(item.series_id)
+            if grp is None:
+                grp = {
+                    'series': item.series,
+                    'latest': item,
+                    'chapters': [],
+                }
+                groups_by_series[item.series_id] = grp
+                ordered_groups.append(grp)
+            grp['chapters'].append(item)
+        else:
+            orphan_chapters.append(item)
+
+    for grp in ordered_groups:
+        series = grp['series']
+        latest: TranslatedChapter = grp['latest']
+        chapters: list[TranslatedChapter] = grp['chapters']
+
+        # Tri interne du tiroir par numéro de chapitre décroissant puis date d'ouverture
+        chapters_sorted = sorted(
+            chapters,
+            key=lambda c: (
+                c.chapter_number is not None,
+                c.chapter_number if c.chapter_number is not None else Decimal('-1'),
+                c.last_opened_at,
+            ),
+            reverse=True,
+        )
+        grp['chapters'] = chapters_sorted[:20]
+        grp['chapters_count'] = len(chapters)
+        grp['latest_num_display'] = (
+            format_chapter_value(latest.chapter_number)
+            if latest.chapter_number is not None
+            else ''
+        )
+
+        # Calcul intelligent du bouton 1-clic « Chapitre suivant → »
+        numbered = [c for c in chapters if c.chapter_number is not None]
+        next_num_display = ''
+        next_translate_url = ''
+        if numbered:
+            top_entry = max(numbered, key=lambda c: c.chapter_number)
+            next_dec = Decimal(int(top_entry.chapter_number) + 1)
+            within_total = not series.total_chapters or next_dec <= Decimal(series.total_chapters)
+            if within_total:
+                us = us_by_series_id.get(series.id)
+                tpl = (us.source_url_template if us and '{chapter}' in (us.source_url_template or '') else '')
+                if not tpl:
+                    tpl = (
+                        derive_chapter_url_template(top_entry.source_url, top_entry.chapter_number)
+                        or derive_chapter_url_template(latest.source_url, latest.chapter_number)
+                    )
+                if tpl and '{chapter}' in tpl:
+                    next_num_display = format_chapter_value(next_dec)
+                    next_translate_url = tpl.replace('{chapter}', next_num_display)
+
+        grp['next_num_display'] = next_num_display
+        grp['next_translate_url'] = next_translate_url
+
+    return ordered_groups[:24], orphan_chapters[:15], len(recent_entries)
 
 
 @login_required
 def translator_home(request):
-    """Page principale du traducteur de chapitres + lecteur progressif + historique."""
-    history = TranslatedChapter.objects.filter(user=request.user).select_related('series')[:20]
-    user_series_list = (
+    """Page principale du traducteur de chapitres + lecteur progressif + historique regroupé par série."""
+    user_series_list = list(
         UserSeries.objects.filter(user=request.user)
         .select_related('series')
         .order_by('series__title')
     )
+    series_groups, orphan_chapters, total_history_count = _build_grouped_translation_history(
+        request.user,
+        user_series_list,
+    )
+    extra_series_count = max(0, len(series_groups) - 6)
     prefill_url = request.GET.get('url', '').strip()
     prefill_target = request.GET.get('target', 'fr').strip() or 'fr'
     prefill_source = request.GET.get('source', 'auto').strip() or 'auto'
     prefill_series_id = request.GET.get('series_id', '').strip()
     autostart = request.GET.get('autostart', '').strip() == '1' or bool(prefill_url)
+    public_worker = getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/')
+    worker_token = build_translator_token(subject=f"u{request.user.id}") if public_worker else ''
+
+    home_config = {
+        'translatorPublicUrl': public_worker,
+        'translatorAuthToken': worker_token,
+        'prefillUrl': prefill_url,
+        'autostart': autostart,
+        'addSeriesUrl': reverse('tracker:add_series'),
+        'urls': {
+            'health': f'{public_worker}/health' if public_worker else reverse('translator:api_health'),
+            'extract': reverse('translator:api_extract'),
+            'translatePage': f'{public_worker}/api/translate-page' if public_worker else reverse('translator:api_translate_page'),
+            'useDirectWorker': bool(public_worker),
+            'recordUpload': reverse('translator:api_record_upload'),
+            'markReadBase': '/translator/history/',
+        },
+    }
 
     return render(
         request,
         'translator/home.html',
         {
-            'history': history,
+            'series_groups': series_groups,
+            'extra_series_count': extra_series_count,
+            'orphan_chapters': orphan_chapters,
+            'total_history_count': total_history_count,
             'user_series_list': user_series_list,
             'source_lang_choices': TranslatedChapter.SOURCE_LANG_CHOICES,
             'target_lang_choices': TranslatedChapter.TARGET_LANG_CHOICES,
@@ -106,7 +293,8 @@ def translator_home(request):
             'prefill_source': prefill_source,
             'prefill_series_id': prefill_series_id,
             'autostart': autostart,
-            'translator_public_url': getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/'),
+            'translator_public_url': public_worker,
+            'home_config': home_config,
         },
     )
 
@@ -149,15 +337,42 @@ def translator_reader(request, history_id):
             ).order_by('-chapter_number', '-last_opened_at')[:100]
         )
 
-    # Liste des planches récemment extraites (évite un double appel /api/extract après redirection)
+    # Liste des planches récemment extraites (passée via json_script sans |safe pour empêcher toute injection XSS)
     cached_extract = cache.get(f"mt_extract:{chapter.id}")
     skip_free = request.GET.get('skip_free', '0') == '1'
     public_worker = getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/')
-    default_conc = 3 if public_worker else (2 if os.getenv('VERCEL') else 4)
+    worker_token = build_translator_token(subject=f"u{request.user.id}") if public_worker else ''
+    # Keep at least 2 in-flight requests so CDN image fetch overlaps with ONNX inference on the worker
+    default_conc = 2 if public_worker else (2 if os.getenv('VERCEL') else 4)
     try:
         reader_concurrency = max(1, min(6, int(os.getenv('READER_CONCURRENCY', default_conc))))
     except ValueError:
         reader_concurrency = default_conc
+
+    reader_config = {
+        'translatorPublicUrl': public_worker,
+        'translatorAuthToken': worker_token,
+        'readerConcurrency': reader_concurrency,
+        'chapterMeta': {
+            'historyId': chapter.id,
+            'sourceUrl': chapter.source_url,
+            'title': chapter.title,
+            'sourceLang': chapter.source_lang,
+            'targetLang': chapter.target_lang,
+            'seriesId': str(chapter.series_id or ''),
+            'seriesSynopsis': series_synopsis,
+            'seriesGenres': series_genres,
+            'skipFreeText': skip_free,
+        },
+        'urls': {
+            'extract': reverse('translator:api_extract'),
+            'scanPage': f'{public_worker}/api/scan-page' if public_worker else reverse('translator:api_scan_page'),
+            'translateChapter': f'{public_worker}/api/translate-chapter' if public_worker else reverse('translator:api_translate_chapter'),
+            'renderPage': f'{public_worker}/api/render-page' if public_worker else reverse('translator:api_render_page'),
+            'translatePage': f'{public_worker}/api/translate-page' if public_worker else reverse('translator:api_translate_page'),
+            'useDirectWorker': bool(public_worker),
+        },
+    }
 
     return render(
         request,
@@ -169,10 +384,11 @@ def translator_reader(request, history_id):
             'series_synopsis': series_synopsis,
             'series_genres': series_genres,
             'chapter_num_display': format_chapter_value(chapter.chapter_number) if chapter.chapter_number is not None else '',
-            'cached_extract_json': json.dumps(cached_extract) if cached_extract else 'null',
+            'cached_extract': cached_extract,
             'skip_free': skip_free,
             'reader_concurrency': reader_concurrency,
-            'translator_public_url': getattr(settings, 'TRANSLATOR_PUBLIC_URL', '').rstrip('/'),
+            'translator_public_url': public_worker,
+            'reader_config': reader_config,
         },
     )
 
@@ -181,9 +397,10 @@ def translator_reader(request, history_id):
 @require_GET
 def api_worker_health(request):
     """Vérifie si le microservice de traduction open-source est joignable."""
+    timeout = _worker_timeout(15.0)
     try:
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.get(_worker_url('/health'))
+        with _borrow_worker_client(timeout) as client:
+            resp = client.get(_worker_url('/health'), timeout=timeout)
             if resp.status_code == 200:
                 return JsonResponse({'online': True, 'worker': resp.json()})
     except httpx.HTTPError:
@@ -220,9 +437,12 @@ def api_extract_chapter(request):
     if not url:
         return JsonResponse({'error': 'Veuillez coller le lien d’un chapitre.'}, status=400)
 
+    headers = build_worker_headers(subject=f"u{request.user.id}")
+    req_kwargs = {'headers': headers} if headers else {}
+    timeout = _worker_timeout(45.0)
     try:
-        with httpx.Client(timeout=45.0) as client:
-            resp = client.post(_worker_url('/api/extract'), json={'url': url})
+        with _borrow_worker_client(timeout) as client:
+            resp = client.post(_worker_url('/api/extract'), json={'url': url}, timeout=timeout, **req_kwargs)
     except httpx.ConnectError:
         return JsonResponse(
             {
@@ -238,13 +458,7 @@ def api_extract_chapter(request):
         return JsonResponse({'error': f'Erreur réseau avec le moteur : {exc}'}, status=502)
 
     if resp.status_code >= 400:
-        detail = {}
-        try:
-            detail = resp.json().get('detail', {})
-        except Exception:
-            pass
-        msg = detail.get('message') if isinstance(detail, dict) else str(detail or 'Extraction impossible.')
-        blocked = bool(detail.get('blocked')) if isinstance(detail, dict) else False
+        msg, blocked = _extract_worker_error(resp, 'Extraction impossible.')
         return JsonResponse({'error': msg, 'blocked': blocked}, status=resp.status_code)
 
     data = resp.json()
@@ -259,8 +473,9 @@ def api_extract_chapter(request):
 
     resolved_url = data.get('source_url', url)
     raw_title = (data.get('title') or 'Chapitre sans titre')[:255]
+    series_title_hint = (data.get('series_title_hint') or '').strip()
+    series_page_url = (data.get('series_page_url') or '').strip()
 
-    # Vérification & synchronisation automatique avec la bibliothèque (ajout auto si absente)
     linked_user_series, auto_added = resolve_or_create_user_series(
         user=request.user,
         chapter_title=raw_title,
@@ -268,6 +483,9 @@ def api_extract_chapter(request):
         source_lang=source_lang,
         target_lang=target_lang,
         explicit_series_id=series_id,
+        series_title_hint=series_title_hint,
+        series_page_url=series_page_url,
+        chapter_number=ch_decimal,
     )
     linked_series = linked_user_series.series if linked_user_series else None
 
@@ -275,15 +493,18 @@ def api_extract_chapter(request):
     if linked_user_series:
         _sync_series_bridge(linked_user_series, resolved_url, ch_decimal, source_lang, target_lang)
         progress_updated = record_chapter_progress(linked_user_series, ch_decimal)
-        # Rattacher aussi d'anciens chapitres traduits de la même série (même domaine/slug) encore non liés
         series_url_k = url_series_key(resolved_url)
         if series_url_k:
-            for orphan in TranslatedChapter.objects.filter(user=request.user, series__isnull=True, source_mode='url'):
-                if url_series_key(orphan.source_url) == series_url_k:
-                    orphan.series = linked_series
-                    orphan.save(update_fields=['series'])
+            orphan_ids = [
+                orphan.id
+                for orphan in TranslatedChapter.objects.filter(
+                    user=request.user, series__isnull=True, source_mode='url'
+                ).only('id', 'source_url')
+                if url_series_key(orphan.source_url) == series_url_k
+            ]
+            if orphan_ids:
+                TranslatedChapter.objects.filter(id__in=orphan_ids).update(series=linked_series)
 
-    # Sauvegarde légère en BDD : métadonnées uniquement, zéro image
     history_entry, _ = TranslatedChapter.objects.update_or_create(
         user=request.user,
         source_url=resolved_url,
@@ -295,6 +516,7 @@ def api_extract_chapter(request):
             'title': raw_title,
             'chapter_number': ch_decimal,
             'source_lang': source_lang,
+            'target_lang': target_lang,
             'pages_count': data.get('pages_count', 0),
             'marked_as_read': bool(linked_user_series and ch_decimal is not None and ch_decimal > 0),
         },
@@ -310,9 +532,7 @@ def api_extract_chapter(request):
     data['auto_added_to_library'] = auto_added
     data['progress_updated'] = progress_updated
 
-    # Mettre en cache la liste des planches 30 min pour que /translator/read/<id>/ démarre instantanément
     cache.set(f"mt_extract:{history_entry.id}", data, timeout=1800)
-
     return JsonResponse(data)
 
 
@@ -358,51 +578,18 @@ def api_record_upload_history(request):
     return JsonResponse({'history_id': entry.id})
 
 
-def _proxy_worker_json(worker_path: str, payload: dict, timeout_msg: str) -> JsonResponse:
-    """Proxy générique JSON vers le microservice de traduction (zéro stockage serveur)."""
-    try:
-        with httpx.Client(timeout=_worker_timeout()) as client:
-            resp = client.post(_worker_url(worker_path), json=payload)
-    except httpx.ConnectError:
-        return JsonResponse(
-            {'error': 'Moteur de traduction hors ligne.', 'worker_offline': True},
-            status=503,
-        )
-    except httpx.TimeoutException:
-        return JsonResponse({'error': timeout_msg}, status=504)
-    except httpx.HTTPError as exc:
-        return JsonResponse({'error': f'Erreur de communication avec le moteur : {exc}'}, status=502)
-
-    if resp.status_code >= 400:
-        detail = {}
-        try:
-            detail = resp.json().get('detail', {})
-        except Exception:
-            pass
-        msg = detail.get('message') if isinstance(detail, dict) else str(detail or 'Erreur de traduction.')
-        return JsonResponse({'error': msg}, status=resp.status_code)
-
-    try:
-        return JsonResponse(resp.json())
-    except ValueError:
-        return JsonResponse(
-            {'error': 'Réponse invalide du moteur de traduction (redémarrage en cours, réessayez).'},
-            status=502,
-        )
-
-
 @login_required
 @require_POST
 def api_scan_page(request):
-    """Passe 1 (Option A) : scan OCR + détection de bulles/styles d'une planche (JSON léger, zéro image)."""
+    """Passe 1 : scan OCR + détection de bulles/styles d'une planche (JSON léger, zéro image)."""
     try:
         payload = json.loads(request.body.decode('utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({'error': 'JSON invalide.'}, status=400)
 
-    return _proxy_worker_json(
+    return _proxy_worker_request(
         '/api/scan-page',
-        {
+        json_payload={
             'image_url': payload.get('image_url', ''),
             'referer': payload.get('referer'),
             'source_lang': payload.get('source_lang', 'auto'),
@@ -412,13 +599,14 @@ def api_scan_page(request):
             'bypass_cache': bool(payload.get('bypass_cache', False)),
         },
         timeout_msg="Délai dépassé lors de l'analyse de cette planche.",
+        subject=f"u{request.user.id}",
     )
 
 
 @login_required
 @require_POST
 def api_translate_chapter(request):
-    """Passe 2 (Option A) : traduit toutes les bulles d'un chapitre en 1 seule requête Groq (repli auto Google)."""
+    """Passe 2 : traduit toutes les bulles d'un chapitre en 1 seule requête Groq (repli auto Google)."""
     try:
         payload = json.loads(request.body.decode('utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -428,9 +616,9 @@ def api_translate_chapter(request):
     if not isinstance(texts, list):
         return JsonResponse({'error': 'Liste de textes manquante.'}, status=400)
 
-    return _proxy_worker_json(
+    return _proxy_worker_request(
         '/api/translate-chapter',
-        {
+        json_payload={
             'texts': texts,
             'source_lang': payload.get('source_lang', 'auto'),
             'target_lang': payload.get('target_lang', 'fr'),
@@ -441,21 +629,22 @@ def api_translate_chapter(request):
             'previous_context': payload.get('previous_context'),
         },
         timeout_msg='Délai dépassé lors de la traduction du chapitre.',
+        subject=f"u{request.user.id}",
     )
 
 
 @login_required
 @require_POST
 def api_render_page(request):
-    """Passe 3 (Option A) : effacement et lettrage des bulles déjà traduites sur la planche."""
+    """Passe 3 : effacement et lettrage des bulles déjà traduites sur la planche."""
     try:
         payload = json.loads(request.body.decode('utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({'error': 'JSON invalide.'}, status=400)
 
-    return _proxy_worker_json(
+    return _proxy_worker_request(
         '/api/render-page',
-        {
+        json_payload={
             'image_url': payload.get('image_url', ''),
             'referer': payload.get('referer'),
             'source_lang': payload.get('source_lang', 'auto'),
@@ -463,9 +652,11 @@ def api_render_page(request):
             'detected_lang': payload.get('detected_lang', 'en'),
             'skip_free_text': bool(payload.get('skip_free_text', False)),
             'save_cache': bool(payload.get('save_cache', True)),
+            'omit_duplicate_original': bool(payload.get('omit_duplicate_original', False)),
             'bubbles': payload.get('bubbles') or [],
         },
         timeout_msg='Délai dépassé lors du rendu de cette planche.',
+        subject=f"u{request.user.id}",
     )
 
 
@@ -473,85 +664,57 @@ def api_render_page(request):
 @require_POST
 def api_translate_page(request):
     """
-    Proxy éphémère d'une planche vers le microservice de traduction.
-    Accepte soit JSON {image_url, referer, source_lang, target_lang},
-    soit un fichier uploadé temporairement (multipart/form-data).
+    Proxy éphémère d'une planche vers le microservice de traduction (JSON ou multipart/form-data).
     """
     content_type = request.content_type or ''
-    timeout = _worker_timeout()
-
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            if 'application/json' in content_type:
-                try:
-                    payload = json.loads(request.body.decode('utf-8'))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    return JsonResponse({'error': 'JSON invalide.'}, status=400)
-
-                resp = client.post(
-                    _worker_url('/api/translate-page'),
-                    json={
-                        'image_url': payload.get('image_url', ''),
-                        'referer': payload.get('referer'),
-                        'source_lang': payload.get('source_lang', 'auto'),
-                        'target_lang': payload.get('target_lang', 'fr'),
-                        'chapter_title': payload.get('chapter_title'),
-                        'chapter_session_id': payload.get('chapter_session_id'),
-                        'series_synopsis': payload.get('series_synopsis'),
-                        'series_genres': payload.get('series_genres'),
-                        'skip_free_text': bool(payload.get('skip_free_text', False)),
-                    },
-                )
-            else:
-                uploaded = request.FILES.get('file')
-                if not uploaded:
-                    return JsonResponse({'error': 'Aucune image fournie.'}, status=400)
-                if uploaded.size > 15 * 1024 * 1024:
-                    return JsonResponse({'error': 'Image trop volumineuse (> 15 Mo).'}, status=413)
-
-                resp = client.post(
-                    _worker_url('/api/translate-page'),
-                    files={'file': (uploaded.name, uploaded.read(), uploaded.content_type or 'image/jpeg')},
-                    data={
-                        'source_lang': request.POST.get('source_lang', 'auto'),
-                        'target_lang': request.POST.get('target_lang', 'fr'),
-                        'chapter_title': request.POST.get('chapter_title', ''),
-                        'chapter_session_id': request.POST.get('chapter_session_id', ''),
-                        'skip_free_text': request.POST.get('skip_free_text', 'false'),
-                    },
-                )
-    except httpx.ConnectError:
-        return JsonResponse(
-            {'error': 'Moteur de traduction hors ligne.', 'worker_offline': True},
-            status=503,
-        )
-    except httpx.TimeoutException:
-        return JsonResponse({'error': 'Délai dépassé lors de la traduction de cette planche.'}, status=504)
-    except httpx.HTTPError as exc:
-        return JsonResponse({'error': f'Erreur de communication avec le moteur : {exc}'}, status=502)
-
-    if resp.status_code >= 400:
-        detail = {}
+    if 'application/json' in content_type:
         try:
-            detail = resp.json().get('detail', {})
-        except Exception:
-            pass
-        msg = detail.get('message') if isinstance(detail, dict) else str(detail or 'Erreur de traduction.')
-        return JsonResponse({'error': msg}, status=resp.status_code)
+            payload = json.loads(request.body.decode('utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JsonResponse({'error': 'JSON invalide.'}, status=400)
 
-    try:
-        return JsonResponse(resp.json())
-    except ValueError:
-        return JsonResponse(
-            {'error': 'Réponse invalide du moteur de traduction (redémarrage en cours, réessayez).'},
-            status=502,
+        return _proxy_worker_request(
+            '/api/translate-page',
+            json_payload={
+                'image_url': payload.get('image_url', ''),
+                'referer': payload.get('referer'),
+                'source_lang': payload.get('source_lang', 'auto'),
+                'target_lang': payload.get('target_lang', 'fr'),
+                'chapter_title': payload.get('chapter_title'),
+                'chapter_session_id': payload.get('chapter_session_id'),
+                'series_synopsis': payload.get('series_synopsis'),
+                'series_genres': payload.get('series_genres'),
+                'skip_free_text': bool(payload.get('skip_free_text', False)),
+            },
+            timeout_msg='Délai dépassé lors de la traduction de cette planche.',
+            subject=f"u{request.user.id}",
         )
+
+    uploaded = request.FILES.get('file')
+    if not uploaded:
+        return JsonResponse({'error': 'Aucune image fournie.'}, status=400)
+    if uploaded.size > 15 * 1024 * 1024:
+        return JsonResponse({'error': 'Image trop volumineuse (> 15 Mo).'}, status=413)
+
+    return _proxy_worker_request(
+        '/api/translate-page',
+        files={'file': (uploaded.name, uploaded.read(), uploaded.content_type or 'image/jpeg')},
+        form_data={
+            'source_lang': request.POST.get('source_lang', 'auto'),
+            'target_lang': request.POST.get('target_lang', 'fr'),
+            'chapter_title': request.POST.get('chapter_title', ''),
+            'chapter_session_id': request.POST.get('chapter_session_id', ''),
+            'skip_free_text': request.POST.get('skip_free_text', 'false'),
+        },
+        timeout_msg='Délai dépassé lors de la traduction de cette planche.',
+        subject=f"u{request.user.id}",
+    )
 
 
 @login_required
 @require_POST
 def mark_translated_as_read(request, history_id):
-    """Associe un chapitre traduit à une série de la bibliothèque, enregistre le chapitre lu (entier ou décimal) et mémorise le modèle d'URL."""
+    """Associe un chapitre traduit à une série de la bibliothèque, enregistre le chapitre lu et mémorise le modèle d'URL."""
     entry = get_object_or_404(TranslatedChapter, id=history_id, user=request.user)
 
     series_id = request.POST.get('series_id') or (entry.series_id if entry.series_id else None)
@@ -600,8 +763,24 @@ def mark_translated_as_read(request, history_id):
 @login_required
 @require_POST
 def delete_translated_chapter(request, history_id):
-    """Supprime une entrée de l'historique des chapitres traduits."""
+    """Supprime une entrée (ou tout l'historique d'une série si scope=series) de l'historique de traduction."""
     entry = get_object_or_404(TranslatedChapter, id=history_id, user=request.user)
-    entry.delete()
+    scope = request.POST.get('scope', 'single')
+    if scope == 'series' and entry.series_id:
+        deleted_count, _ = TranslatedChapter.objects.filter(
+            user=request.user,
+            series_id=entry.series_id,
+        ).delete()
+    else:
+        entry.delete()
+        deleted_count = 1
+
+    wants_json = (
+        request.headers.get('X-Requested-With') == 'fetch'
+        or 'application/json' in (request.headers.get('Accept') or '')
+    )
+    if wants_json:
+        return JsonResponse({'ok': True, 'deleted_count': deleted_count})
+
     messages.success(request, "Entrée supprimée de l'historique de traduction.")
     return redirect('translator:home')

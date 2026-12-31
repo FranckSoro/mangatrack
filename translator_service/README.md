@@ -8,15 +8,20 @@ app_port: 7860
 pinned: false
 ---
 
-# MangaTrack Translator Service (Open-Source, 0 € d'API)
+# MangaTrack Translator Service
 
-Microservice Python FastAPI indépendant qui :
-1. Extrait les planches d'un chapitre depuis une URL (MangaDex API, thèmes scanlation Madara/MangaStream/Webtoon, HTML générique, protection SSRF).
-2. Détecte les bulles et lit le texte via **RapidOCR** (ONNX, rapide sur CPU, multilingue EN/KO/JA/ZH/FR).
-3. Extrait les **couleurs exactes du texte, du contour et du fond** par analyse de pixels OpenCV (sans IA).
-4. Nettoie les bulles unies par remplissage net et reconstruit les décors complexes derrière le texte via **LaMa-ONNX** (`Carve/LaMa-ONNX`, téléchargé automatiquement dans `models/`).
-5. Traduit avec **0 € d'API** (`deep-translator` gratuit par défaut, ou `ollama` / `libretranslate` via `TRANSLATOR_BACKEND`).
-6. **Ne stocke aucune image sur disque** (cache éphémère en RAM uniquement, 15 min max).
+Microservice Python FastAPI indépendant dédié à l'extraction, la traduction et le lettrage BD temps réel :
+
+1. **Extraction sécurisée (`extractor.py`)** : API officielle MangaDex, thèmes Madara/MangaStream/Webtoon et HTML générique, avec validation anti-SSRF sur chaque redirection HTTP et protection anti-DNS rebinding au niveau socket.
+2. **Détection & OCR (`bubble_detector.py`, `ocr_engine.py`)** : Détection de bulles/textes libres via **RT-DETR v2 ONNX** + reconnaissance **RapidOCR ONNX** multilingue.
+3. **Nettoyage en 3 niveaux (`style_and_inpaint.py`, `bubble_cleaner.py`)** :
+   - Niveau 1 : masque intérieur CIELAB fermé + remplissage uniforme net
+   - Niveau 2 : reconstruction mathématique 2D des dégradés lisses (< 2 ms)
+   - Niveau 3 : inpainting neural **LaMa-ONNX** sur les décors complexes/translucides
+4. **Traduction contextuelle (`translator_engine.py`)** : Traduction intégrale d'un chapitre en une requête LLM **Groq** (avec synopsis/genres AniList et contexte glissant) + bascule automatique gratuite sur **Google Translate**.
+5. **Lettrage BD multilingue (`font_manager.py`, `typesetter.py`)** : Polices open-source par rôle (dialogue, cri, pensée, narration, système, murmure), césure syllabique `pyphen`, équilibrage par programmation dynamique et rendu supersamplé 2x.
+6. **Zéro stockage d'images** : Cache mémoire LRU borné + cache partagé SQLite/zlib de métadonnées JSON (14 jours, zéro octet d'image).
+7. **Authentification & CORS (`auth.py`)** : Protection de `/api/*` par jetons signés `HMAC-SHA256` (`TRANSLATOR_API_SECRET`) et liste blanche `CORS_ALLOWED_ORIGINS`.
 
 ## Lancer en local
 
@@ -24,20 +29,16 @@ Microservice Python FastAPI indépendant qui :
 uvicorn translator_service.main:app --host 127.0.0.1 --port 8001 --reload
 ```
 
-Dans Django (`src/config/.env`) :
-```env
-TRANSLATOR_SERVICE_URL=http://127.0.0.1:8001
-```
-
-## Activer un LLM local gratuit (optionnel)
+Variables d'environnement recommandées en production :
 
 ```env
-TRANSLATOR_BACKEND=ollama
-OLLAMA_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=qwen2.5:7b
+TRANSLATOR_API_SECRET=meme-secret-que-django
+CORS_ALLOWED_ORIGINS=https://mangatrackk.vercel.app
+GROQ_API_KEY=gsk_...
 ```
 
-## Déployer gratuitement sur Hugging Face Spaces (Docker) ou sur VPS
+## Lancer les tests unitaires
 
-Le [Dockerfile](Dockerfile) est prêt à l'emploi sur le port `7860` (port par défaut de Hugging Face Spaces).
-Une fois déployé, il suffit de renseigner `TRANSLATOR_SERVICE_URL=https://votre-space.hf.space` dans les variables d'environnement Vercel de MangaTrack.
+```bash
+python -m unittest discover -s translator_service/tests -v
+```

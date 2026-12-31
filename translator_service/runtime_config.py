@@ -40,6 +40,7 @@ if IS_LOW_MEM:
     ONNX_INTER_THREADS: int = _env_int("ONNX_INTER_THREADS", 1)
     ONNX_MEM_ARENA: bool = _env_bool("ONNX_MEM_ARENA", False)
     RAW_IMAGE_CACHE_BYTES: int = _env_int("RAW_IMAGE_CACHE_MB", 12) * 1024 * 1024
+    DECODED_IMAGE_CACHE_BYTES: int = _env_int("DECODED_IMAGE_CACHE_MB", 0, min_val=0) * 1024 * 1024
     PAGE_CACHE_ITEMS: int = _env_int("PAGE_CACHE_ITEMS", 6)
 else:
     # Saturate local / VPS cores cleanly without thrashing the OS or browser:
@@ -51,4 +52,5 @@ else:
     ONNX_INTER_THREADS = _env_int("ONNX_INTER_THREADS", 1)
     ONNX_MEM_ARENA = _env_bool("ONNX_MEM_ARENA", True)
     RAW_IMAGE_CACHE_BYTES = _env_int("RAW_IMAGE_CACHE_MB", 128) * 1024 * 1024
+    DECODED_IMAGE_CACHE_BYTES = _env_int("DECODED_IMAGE_CACHE_MB", 96, min_val=0) * 1024 * 1024
     PAGE_CACHE_ITEMS = _env_int("PAGE_CACHE_ITEMS", 24)

@@ -4,15 +4,21 @@ Extracts ordered manga/webtoon page image URLs without storing any images perman
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import json
 import ipaddress
 import re
 import socket
-from dataclasses import dataclass, field
-from typing import List, Optional
+import threading
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 from bs4 import BeautifulSoup
+
+MAX_REDIRECTS = 5
+REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -88,6 +94,72 @@ class ExtractedChapter:
     pages: List[ExtractedPage] = field(default_factory=list)
     next_chapter_url: Optional[str] = None
     prev_chapter_url: Optional[str] = None
+    series_title_hint: Optional[str] = None
+    series_page_url: Optional[str] = None
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    """Return True if an IPv4/IPv6 address is non-public (loopback, private, link-local, metadata, CGNAT, etc.)."""
+    ip_obj = ipaddress.ip_address(ip_str)
+    candidates = [ip_obj]
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        candidates.append(mapped)
+    for addr in candidates:
+        if (
+            not addr.is_global
+            or addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            return True
+    return False
+
+
+def resolve_public_ips(hostname: str, port: int) -> List[str]:
+    """Resolve hostname and ensure every returned IP address is strictly public."""
+    clean_host = (hostname or "").strip().strip("[]")
+    if not clean_host:
+        raise ExtractionError("Nom d'hôte manquant dans l'URL.")
+
+    lowered = clean_host.lower().rstrip(".")
+    if (
+        lowered in ("localhost", "localhost.localdomain")
+        or lowered.endswith(".localhost")
+        or lowered.endswith(".local")
+        or lowered.endswith(".internal")
+    ):
+        raise ExtractionError("Accès aux adresses locales interdit.")
+
+    # Direct IP literal check before DNS lookup
+    try:
+        ipaddress.ip_address(clean_host)
+    except ValueError:
+        pass
+    else:
+        if _is_forbidden_ip(clean_host):
+            raise ExtractionError("Accès aux réseaux privés/internes interdit.")
+        return [clean_host]
+
+    try:
+        addr_info = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ExtractionError(f"Impossible de résoudre le domaine « {clean_host} ».") from exc
+
+    resolved_ips: List[str] = []
+    for _, _, _, _, sockaddr in addr_info:
+        ip_str = sockaddr[0]
+        if _is_forbidden_ip(ip_str):
+            raise ExtractionError("Accès aux réseaux privés/internes interdit.")
+        if ip_str not in resolved_ips:
+            resolved_ips.append(ip_str)
+
+    if not resolved_ips:
+        raise ExtractionError(f"Aucune adresse publique trouvée pour « {clean_host} ».")
+    return resolved_ips
 
 
 def validate_public_url(url: str) -> str:
@@ -101,29 +173,106 @@ def validate_public_url(url: str) -> str:
     if not hostname:
         raise ExtractionError("Nom d'hôte manquant dans l'URL.")
 
-    lowered = hostname.lower()
-    if lowered in ("localhost", "localhost.localdomain") or lowered.endswith(".local"):
-        raise ExtractionError("Accès aux adresses locales interdit.")
-
     try:
-        addr_info = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise ExtractionError(f"Impossible de résoudre le domaine « {hostname} ».") from exc
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ExtractionError("Port invalide dans l'URL.") from exc
 
-    for _, _, _, _, sockaddr in addr_info:
-        ip_str = sockaddr[0]
-        ip_obj = ipaddress.ip_address(ip_str)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
-            raise ExtractionError("Accès aux réseaux privés/internes interdit.")
-
+    resolve_public_ips(hostname, port)
     return url
+
+
+class _SafePublicNetworkBackend(httpcore.SyncBackend):
+    """
+    DNS-rebinding-proof network backend: resolves DNS once, validates every IP against SSRF rules,
+    and connects the TCP socket directly to the validated IP while preserving TLS SNI & Host headers.
+    """
+
+    def connect_tcp(self, host: str, port: int, timeout=None, local_address=None, socket_options=None):
+        validated_ips = resolve_public_ips(host, port)
+        last_exc: Optional[Exception] = None
+        for ip_str in validated_ips:
+            try:
+                return super().connect_tcp(
+                    ip_str,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise ExtractionError(f"Connexion impossible vers « {host} ».")
+
+
+class _SafePublicHTTPTransport(httpx.HTTPTransport):
+    """HTTP transport with `trust_env=False` and DNS-rebinding-proof socket connections."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs["trust_env"] = False
+        super().__init__(*args, **kwargs)
+        self._pool._network_backend = _SafePublicNetworkBackend()
+
+
+def _create_safe_http_client(timeout: float = 25.0, headers: Optional[dict] = None) -> httpx.Client:
+    """Create an HTTP client that never follows unchecked redirects and blocks private IPs at connect time."""
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        trust_env=False,
+        headers=headers or DEFAULT_HEADERS,
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=45.0),
+        transport=_SafePublicHTTPTransport(),
+    )
+
+
+_IMAGE_CLIENT_LOCK = threading.Lock()
+_SHARED_IMAGE_CLIENT: Optional[httpx.Client] = None
+
+
+def _get_shared_safe_image_client() -> httpx.Client:
+    """
+    Persistent Keep-Alive HTTP/TLS pool for page image downloads (saves 20-50 TCP+TLS handshakes
+    per chapter while still enforcing `_SafePublicNetworkBackend` IP-pinned SSRF protection on connect).
+    """
+    global _SHARED_IMAGE_CLIENT
+    if _SHARED_IMAGE_CLIENT is not None and not _SHARED_IMAGE_CLIENT.is_closed:
+        return _SHARED_IMAGE_CLIENT
+    with _IMAGE_CLIENT_LOCK:
+        if _SHARED_IMAGE_CLIENT is None or _SHARED_IMAGE_CLIENT.is_closed:
+            _SHARED_IMAGE_CLIENT = _create_safe_http_client(timeout=25.0, headers=DEFAULT_HEADERS)
+        return _SHARED_IMAGE_CLIENT
+
+
+def _safe_get(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: Optional[dict] = None,
+    timeout: Optional[float] = None,
+    max_redirects: int = MAX_REDIRECTS,
+) -> httpx.Response:
+    """Perform a GET request while validating every HTTP redirect hop against SSRF."""
+    current_url = validate_public_url(url)
+    current_params = params
+    for _ in range(max_redirects + 1):
+        req_kwargs = {}
+        if current_params is not None:
+            req_kwargs["params"] = current_params
+        if timeout is not None:
+            req_kwargs["timeout"] = timeout
+        resp = client.get(current_url, **req_kwargs)
+        if resp.status_code in REDIRECT_STATUS_CODES:
+            location = (resp.headers.get("location") or "").strip()
+            if not location:
+                return resp
+            current_url = validate_public_url(urljoin(str(resp.url), location))
+            current_params = None  # Query params belong only to the initial request URL
+            continue
+        return resp
+    raise ExtractionError("Trop de redirections HTTP sur ce lien.")
 
 
 def parse_chapter_number(text: str) -> Optional[int]:
@@ -146,8 +295,8 @@ def parse_chapter_number(text: str) -> Optional[int]:
 
 def _extract_mangadex_chapter(url: str, chapter_id: str) -> ExtractedChapter:
     """Use MangaDex official public API (fast, reliable, zero scraping needed)."""
-    with httpx.Client(timeout=20.0, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
-        meta_resp = client.get(f"https://api.mangadex.org/chapter/{chapter_id}?includes[]=manga")
+    with _create_safe_http_client(timeout=20.0, headers=DEFAULT_HEADERS) as client:
+        meta_resp = _safe_get(client, f"https://api.mangadex.org/chapter/{chapter_id}?includes[]=manga")
         if meta_resp.status_code != 200:
             raise ExtractionError("Impossible de récupérer les métadonnées du chapitre sur MangaDex.")
         meta_json = meta_resp.json().get("data", {})
@@ -168,7 +317,7 @@ def _extract_mangadex_chapter(url: str, chapter_id: str) -> ExtractedChapter:
             part for part in [manga_title, f"Chapitre {ch_num_str}" if ch_num_str else "", ch_title] if part
         ) or f"MangaDex {chapter_id[:8]}"
 
-        at_home_resp = client.get(f"https://api.mangadex.org/at-home/server/{chapter_id}")
+        at_home_resp = _safe_get(client, f"https://api.mangadex.org/at-home/server/{chapter_id}")
         if at_home_resp.status_code != 200:
             raise ExtractionError("Impossible de récupérer les planches depuis MangaDex.")
         at_home = at_home_resp.json()
@@ -204,7 +353,12 @@ def _extract_mangadex_chapter(url: str, chapter_id: str) -> ExtractedChapter:
                 params = {"order[chapter]": "asc", "limit": 200}
                 if translated_lang:
                     params["translatedLanguage[]"] = translated_lang
-                feed_resp = client.get(f"https://api.mangadex.org/manga/{manga_id}/feed", params=params, timeout=6.0)
+                feed_resp = _safe_get(
+                    client,
+                    f"https://api.mangadex.org/manga/{manga_id}/feed",
+                    params=params,
+                    timeout=6.0,
+                )
                 if feed_resp.status_code == 200:
                     seen_nums = []
                     for item in feed_resp.json().get("data", []):
@@ -237,6 +391,8 @@ def _extract_mangadex_chapter(url: str, chapter_id: str) -> ExtractedChapter:
             pages=pages,
             next_chapter_url=next_url,
             prev_chapter_url=prev_url,
+            series_title_hint=manga_title[:200] if manga_title else None,
+            series_page_url=f"https://mangadex.org/title/{manga_id}" if manga_id else None,
         )
 
 
@@ -342,8 +498,8 @@ def extract_chapter_from_url(url: str) -> ExtractedChapter:
     # 3. Generic HTML scan
     referer = f"{parsed.scheme}://{parsed.netloc}/"
     try:
-        with httpx.Client(timeout=25.0, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
-            resp = client.get(clean_url)
+        with _create_safe_http_client(timeout=25.0, headers=DEFAULT_HEADERS) as client:
+            resp = _safe_get(client, clean_url)
     except httpx.HTTPError as exc:
         raise ExtractionError(f"Erreur réseau lors de l'accès au site : {exc}") from exc
 
@@ -430,6 +586,7 @@ def extract_chapter_from_url(url: str) -> ExtractedChapter:
     found_urls = found_urls[:150]
     chapter_num = parse_chapter_number(f"{title} {clean_url}")
     prev_url, next_url = _detect_prev_next_links(soup, str(resp.url), chapter_num)
+    series_hint, series_url = _detect_series_breadcrumb_and_url(soup, str(resp.url))
 
     return ExtractedChapter(
         title=title,
@@ -440,6 +597,8 @@ def extract_chapter_from_url(url: str) -> ExtractedChapter:
         pages=[ExtractedPage(index=i + 1, url=u) for i, u in enumerate(found_urls)],
         next_chapter_url=next_url,
         prev_chapter_url=prev_url,
+        series_title_hint=series_hint,
+        series_page_url=series_url,
     )
 
 
@@ -500,23 +659,261 @@ def _detect_prev_next_links(soup: BeautifulSoup, current_url: str, chapter_num: 
     return prev_url, next_url
 
 
+_GENERIC_CRUMB_LABELS = {
+    "home", "accueil", "manga", "mangas", "manhwa", "manhwas", "manhua", "webtoon",
+    "webtoons", "comic", "comics", "series", "catalog", "catalogue", "all", "list",
+}
+
+_KNOWN_GENRES = {
+    "Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", "Horror",
+    "Mahou Shoujo", "Mecha", "Music", "Mystery", "Psychological", "Romance",
+    "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller",
+    "Martial Arts", "Murim", "Reincarnation", "Regression", "System", "Isekai",
+    "Historical", "School Life", "Shounen", "Seinen", "Shoujo", "Josei",
+}
+
+
+def derive_parent_series_url(chapter_url: str) -> Optional[str]:
+    """Derive parent series page URL from a chapter URL when structured like /comics/<slug>/chapter/<n>."""
+    if not chapter_url:
+        return None
+    parsed = urlparse(chapter_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    m = re.match(
+        r"^/(?:(?:en|fr)/)?((?:comics?|series|manga|manhwa|manhua|webtoons?|titles?)/[^/?#]+)/(?:chapter|chapitre|chap|ch|episode|ep)[-_/]?\d",
+        parsed.path,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        return f"{parsed.scheme}://{parsed.netloc}/{m.group(1)}"
+    return None
+
+
+def _detect_series_breadcrumb_and_url(soup: BeautifulSoup, current_url: str) -> Tuple[Optional[str], Optional[str]]:
+    """Extract clean parent series title and series page URL from JSON-LD, HTML breadcrumbs, or URL hierarchy."""
+    cur_parsed = urlparse(current_url)
+    cur_host = (cur_parsed.hostname or "").lower()
+    derived_parent = derive_parent_series_url(current_url)
+
+    # 1. JSON-LD BreadcrumbList
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw_json = (script.string or script.get_text() or "").strip()
+        if not raw_json or "BreadcrumbList" not in raw_json:
+            continue
+        try:
+            parsed_json = json.loads(raw_json)
+            nodes = parsed_json if isinstance(parsed_json, list) else [parsed_json]
+            for node in nodes:
+                if isinstance(node, dict) and "@graph" in node and isinstance(node["@graph"], list):
+                    nodes.extend(node["@graph"])
+            for node in nodes:
+                if not isinstance(node, dict) or node.get("@type") != "BreadcrumbList":
+                    continue
+                elements = node.get("itemListElement") or []
+                valid_crumbs = []
+                for el in elements:
+                    if not isinstance(el, dict):
+                        continue
+                    item_obj = el.get("item")
+                    name = (
+                        el.get("name")
+                        or (item_obj.get("name") if isinstance(item_obj, dict) else None)
+                        or ""
+                    ).strip()
+                    link = (
+                        (item_obj if isinstance(item_obj, str) else None)
+                        or (item_obj.get("@id") or item_obj.get("url") if isinstance(item_obj, dict) else None)
+                        or ""
+                    ).strip()
+                    if not name or name.lower() in _GENERIC_CRUMB_LABELS:
+                        continue
+                    if re.search(r"\b(?:chapter|chapitre|ch\.?|ep\.?)\s*\d+\b", name, re.IGNORECASE):
+                        continue
+                    abs_link = urljoin(current_url, link) if link else None
+                    valid_crumbs.append((name[:200], abs_link))
+                if valid_crumbs:
+                    best_name, best_link = valid_crumbs[-1]
+                    return best_name, best_link or derived_parent
+        except Exception:
+            pass
+
+    # 2. HTML breadcrumbs & parent series links
+    selectors = [
+        'nav[aria-label*="breadcrumb" i] a[href]',
+        ".breadcrumb a[href]",
+        ".c-breadcrumb a[href]",
+        ".ts-breadcrumb a[href]",
+        'ol[class*="breadcrumb" i] a[href]',
+        'a[href*="/series/"]',
+        'a[href*="/comics/"]',
+        'a[href*="/manga/"]',
+    ]
+    for sel in selectors:
+        for a in soup.select(sel):
+            href = (a.get("href") or "").strip()
+            text = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+            if not href or not text or len(text) < 2:
+                continue
+            if text.lower() in _GENERIC_CRUMB_LABELS:
+                continue
+            if re.search(r"^(?:chapter|chapitre|chap|ch|episode|ep)\.?\s*\d+", text, re.IGNORECASE):
+                continue
+            abs_url = urljoin(current_url, href)
+            p = urlparse(abs_url)
+            if (p.hostname or "").lower() != cur_host:
+                continue
+            if re.search(r"/(?:chapter|chapitre|chap|ch|episode|ep)(?:/|[-_]\d)", p.path, re.IGNORECASE):
+                continue
+            # Prefer links whose path is a parent prefix of the current chapter URL
+            if cur_parsed.path.lower().startswith(p.path.rstrip("/").lower() + "/") or "breadcrumb" in sel:
+                return text[:200], abs_url
+
+    return None, derived_parent
+
+
+def extract_series_metadata_from_url(url: str) -> Dict[str, Any]:
+    """
+    Fallback scraper for a scan site's parent series page (called at most once for brand-new series
+    not yet indexed on AniList, MangaUpdates, or MangaDex).
+    """
+    clean_url = validate_public_url(url)
+    try:
+        with _create_safe_http_client(timeout=20.0, headers=DEFAULT_HEADERS) as client:
+            resp = _safe_get(client, clean_url)
+    except httpx.HTTPError as exc:
+        raise ExtractionError(f"Erreur réseau lors de la lecture de la fiche série : {exc}") from exc
+
+    body_lower = resp.text[:6000].lower()
+    if resp.status_code in (403, 503) or any(marker in body_lower for marker in BLOCK_MARKERS):
+        raise ExtractionError("Fiche série protégée par un pare-feu anti-bot.", blocked=True)
+    if resp.status_code >= 400:
+        raise ExtractionError(f"La fiche série a répondu avec HTTP {resp.status_code}.")
+
+    soup = BeautifulSoup(resp.text, "html.parser")
+
+    # 1. Title
+    h1 = soup.find("h1")
+    og_title = soup.find("meta", property="og:title")
+    raw_title = (
+        (h1.get_text(" ", strip=True) if h1 else None)
+        or (og_title.get("content") if og_title and og_title.get("content") else None)
+        or (soup.title.get_text(" ", strip=True) if soup.title else "")
+    )
+    title = re.sub(r"\s+", " ", raw_title or "").strip()
+    title = re.sub(r"\s*[-–—|]\s*(?:Asura\s*Scans?|Flame\s*Comics?|Reaper\s*Scans?|Read\s+Online|MangaDex).*$", "", title, flags=re.IGNORECASE).strip()
+
+    # 2. Cover image (og:image -> twitter:image -> series poster img)
+    cover_url = ""
+    for meta_sel in (
+        ("property", "og:image"),
+        ("name", "twitter:image"),
+    ):
+        tag = soup.find("meta", attrs={meta_sel[0]: meta_sel[1]})
+        val = (tag.get("content") or "").strip() if tag else ""
+        if val and not EXCLUDED_URL_PATTERNS.search(val):
+            abs_img = urljoin(str(resp.url), val)
+            if abs_img.startswith(("http://", "https://")):
+                cover_url = abs_img
+                break
+
+    if not cover_url:
+        for img_sel in (".summary_image img", ".thumb img", ".sertothumb img", 'img[alt*="cover" i]', "main img"):
+            for img in soup.select(img_sel):
+                src = _pick_image_src(img, str(resp.url))
+                if src and not re.search(r"(logo|avatar|icon|favicon|banner|discord)", src, re.IGNORECASE):
+                    cover_url = src
+                    break
+            if cover_url:
+                break
+
+    # 3. Synopsis
+    synopsis = ""
+    for sel in (".summary__content", '[itemprop="description"]', ".entry-content-single", ".manga-excerpt"):
+        el = soup.select_one(sel)
+        if el:
+            txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if len(txt) >= 35:
+                synopsis = txt[:1500]
+                break
+    if not synopsis:
+        desc_meta = soup.find("meta", property="og:description") or soup.find("meta", attrs={"name": "description"})
+        if desc_meta and desc_meta.get("content"):
+            cand = re.sub(r"\s+", " ", desc_meta.get("content")).strip()
+            if len(cand) >= 30 and not re.match(r"^read\s+.+\s+online\s+for\s+free", cand, re.IGNORECASE):
+                synopsis = cand[:1500]
+
+    # 4. Author & Alternative Titles (label/value pairs in Madara, MangaStream, Next.js grids)
+    author = ""
+    alt_titles: List[str] = []
+    label_patterns_author = re.compile(r"^(?:author|authors|auteur|auteurs|artist|artiste|creator)s?\s*:?$", re.IGNORECASE)
+    label_patterns_alt = re.compile(r"^(?:alternative|alt\s*name|alt\s*title|associated\s*names?|synonyms?|autre\s*titre)s?.*:?$", re.IGNORECASE)
+
+    for el in soup.find_all(["dt", "th", "h3", "h4", "span", "div", "b", "strong"]):
+        lbl = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if len(lbl) > 40:
+            continue
+        if not author and label_patterns_author.match(lbl):
+            sib = el.find_next_sibling(["dd", "td", "span", "div", "p", "h3"])
+            val = re.sub(r"\s+", " ", sib.get_text(" ", strip=True)).strip() if sib else ""
+            if val and val.lower() not in {"_", "-", "n/a", "unknown", "updating"} and len(val) <= 120:
+                author = val
+        elif label_patterns_alt.match(lbl):
+            sib = el.find_next_sibling(["dd", "td", "span", "div", "p", "h3"])
+            val = re.sub(r"\s+", " ", sib.get_text(" ", strip=True)).strip() if sib else ""
+            if val and len(val) <= 350:
+                for part in re.split(r"[,;/|•]+", val):
+                    p_clean = part.strip()
+                    if len(p_clean) >= 2 and p_clean not in alt_titles:
+                        alt_titles.append(p_clean)
+
+    # 5. Genres
+    genres: List[str] = []
+    known_lower = {g.lower(): g for g in _KNOWN_GENRES}
+    for a in soup.select('a[href*="genre" i], .genres-content a, .mgen a'):
+        g_txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+        canon = known_lower.get(g_txt.lower())
+        if canon and canon not in genres:
+            genres.append(canon)
+
+    return {
+        "title": title[:200],
+        "alt_titles": alt_titles[:15],
+        "cover_url": cover_url[:1000],
+        "author": author[:200],
+        "synopsis": synopsis,
+        "genres": genres[:8],
+    }
+
+
 def fetch_image_bytes(image_url: str, referer: Optional[str] = None, max_bytes: int = 15 * 1024 * 1024) -> bytes:
-    """Transiently fetch a single manga page into RAM (never written to disk)."""
-    clean_url = validate_public_url(image_url)
+    """Transiently fetch a single manga page into RAM with Keep-Alive connection pooling & per-redirect SSRF validation."""
+    current_url = validate_public_url(image_url)
     headers = dict(DEFAULT_HEADERS)
     headers["Accept"] = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
     if referer:
         headers["Referer"] = referer
 
-    with httpx.Client(timeout=25.0, follow_redirects=True, headers=headers) as client:
-        with client.stream("GET", clean_url) as resp:
-            if resp.status_code >= 400:
-                raise ExtractionError(f"Impossible de charger l'image (HTTP {resp.status_code}).")
-            chunks = []
-            total = 0
-            for chunk in resp.iter_bytes():
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ExtractionError("Image trop volumineuse (> 15 Mo).")
-                chunks.append(chunk)
-            return b"".join(chunks)
+    client = _get_shared_safe_image_client()
+    try:
+        for _ in range(MAX_REDIRECTS + 1):
+            with client.stream("GET", current_url, headers=headers, timeout=25.0) as resp:
+                if resp.status_code in REDIRECT_STATUS_CODES:
+                    location = (resp.headers.get("location") or "").strip()
+                    if not location:
+                        raise ExtractionError("Redirection d'image invalide (en-tête Location manquant).")
+                    current_url = validate_public_url(urljoin(str(resp.url), location))
+                    continue
+                if resp.status_code >= 400:
+                    raise ExtractionError(f"Impossible de charger l'image (HTTP {resp.status_code}).")
+                chunks = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ExtractionError("Image trop volumineuse (> 15 Mo).")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        raise ExtractionError("Trop de redirections HTTP lors du chargement de l'image.")
+    except httpx.HTTPError as exc:
+        raise ExtractionError(f"Erreur réseau lors du téléchargement de l'image : {exc}") from exc

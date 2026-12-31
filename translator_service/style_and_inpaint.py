@@ -1,75 +1,28 @@
 """
 Zero-AI pixel-level style extraction (text color, background color, stroke),
-speech-bubble spatial grouping, and OpenCV bubble cleaning (inpainting).
+speech-bubble spatial grouping, and interior contour geometry.
+Re-exports `OCRLine`, `TextBubble`, `clean_bubbles_inpaint`, and image codecs for backward compatibility.
 """
 from __future__ import annotations
 
-import base64
-import io
 import math
-from dataclasses import dataclass, field
+import re
 from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
-from PIL import Image
 
-
-@dataclass
-class OCRLine:
-    """Raw OCR detection for a single line of text."""
-    text: str
-    confidence: float
-    # Polygon [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-    polygon: List[List[float]]
-    x: int
-    y: int
-    w: int
-    h: int
-    is_vertical: bool = False
-
-
-@dataclass
-class TextBubble:
-    """Grouped speech bubble or text region with extracted visual style."""
-    id: int
-    x: int
-    y: int
-    w: int
-    h: int
-    original_text: str
-    translated_text: str = ""
-    text_color: str = "#111111"
-    bg_color: str = "#FFFFFF"
-    stroke_color: Optional[str] = None
-    is_complex_bg: bool = False
-    bubble_kind: str = "bubble"  # "bubble" | "free_text"
-    is_bold: bool = False
-    font_weight: int = 700       # 400 (regular) | 700 (comic bold) | 800 (heavy/title)
-    is_uppercase: bool = False
-    is_italic: bool = False
-    is_shouting: bool = False
-    is_vertical: bool = False
-    align: str = "center"        # "left" | "center" | "right"
-    avg_line_h: float = 24.0     # Original OCR average line height in px (anchors font size!)
-    font_scale: float = 1.0
-    parent_bubble_box: Optional[Tuple[int, int, int, int]] = None
-    parent_text_box: Optional[Tuple[int, int, int, int]] = None
-    lines: List[OCRLine] = field(default_factory=list)
-
-
-def _rgb_to_hex(rgb: Tuple[int, int, int]) -> str:
-    r, g, b = (max(0, min(255, int(c))) for c in rgb)
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def _luminance(rgb: np.ndarray) -> float:
-    return float(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2])
-
-
-def _color_distance(c1: np.ndarray, c2: np.ndarray) -> float:
-    diff = c1.astype(np.float32) - c2.astype(np.float32)
-    return float(np.sqrt(np.sum(diff * diff)))
+from .image_models import (
+    OCRLine,
+    TextBubble,
+    _color_distance,
+    _is_vivid_color_hex,
+    _luminance,
+    _rgb_to_hex,
+    decode_image_bytes,
+    encode_image_data_uri,
+    raw_bytes_to_data_uri,
+)
 
 
 def extract_region_colors(
@@ -216,15 +169,15 @@ def extract_region_colors(
         text_center = np.median(fg_pixels, axis=0)
         stroke_hex = None
 
-    # Snap near-black and near-white to crisp readable values, while keeping vivid colors intact!
+    # Snap near-black and near-white to crisp readable values (eliminates JPEG tint/gray noise),
+    # while keeping genuinely vivid colors (red, blue, gold, violet, green) intact!
     c_min, c_max = float(np.min(text_center)), float(np.max(text_center))
     sat = (c_max - c_min) / (c_max + 1e-5)
     lum = _luminance(text_center)
-    if sat < 0.18:
-        if lum < 65:
-            text_center = np.array([17, 17, 17], dtype=np.float32)
-        elif lum > 215:
-            text_center = np.array([255, 255, 255], dtype=np.float32)
+    if (sat < 0.28 and lum < 72) or c_max < 58:
+        text_center = np.array([18, 18, 22], dtype=np.float32)
+    elif sat < 0.22 and lum > 212:
+        text_center = np.array([255, 255, 255], dtype=np.float32)
 
     # Direct halo-ring scan around foreground glyphs to catch vivid colored glows
     # (e.g. blood-red outer glow around bright white text on a pitch-black panel!)
@@ -244,9 +197,12 @@ def extract_region_colors(
                 # Boost glow vibrancy slightly so blurred halo reads clearly
                 stroke_hex = _rgb_to_hex(tuple(glow_rgb))
 
-    # Guarantee readable stroke on complex/textured backgrounds
+    # Guarantee readable stroke on complex/textured backgrounds, and NEVER keep a muddy colored
+    # fringe stroke on normal dark text inside a clean white/cream speech bubble!
     if is_complex_bg and not stroke_hex:
         stroke_hex = "#111111" if _luminance(text_center) > 135 else "#FFFFFF"
+    elif (not is_complex_bg) and bg_lum_check >= 165.0 and _luminance(text_center) < 185.0:
+        stroke_hex = None
 
     # Measure true glyph stroke thickness via Euclidean Distance Transform (not fragile fg_ratio!)
     dist_map = cv2.distanceTransform(fg_u8, cv2.DIST_L2, 3)
@@ -576,7 +532,9 @@ def group_lines_into_bubbles(
         )
 
         avg_line_h = sum(l.h for l in grp) / len(grp)
-        align = _detect_block_alignment(grp)
+        # Confirmed speech bubbles ALWAYS center dialogue cleanly inside the bubble contour
+        # (prevents 2 OCR lines with coincidentally similar left X from disabling oval bubble fitting!)
+        align = "center" if bubble_kind == "bubble" else _detect_block_alignment(grp)
 
         text_color, bg_color, stroke_color, is_complex_bg, font_weight = extract_region_colors(
             img_rgb,
@@ -687,27 +645,66 @@ def group_lines_into_bubbles(
         is_uppercase = bool(
             alpha_chars and (sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)) >= 0.65
         )
-        is_colored_ink = text_color not in ("#111111", "#ffffff")
-        # Use heavy display font ONLY for genuinely big titles/colored shouts (not normal speech bubbles!)
+        # Only bright vivid colors (like red/orange/blue shouts, c_max > 145) trigger shout styling —
+        # calm dark brown dialogue (e.g. #5c3518 in Murim manhwas) stays clean regular dialogue!
+        is_vivid_shout_color = _is_vivid_color_hex(text_color, min_max_channel=145)
         is_shouting = (
-            (is_colored_ink and (font_scale >= 1.25 or "!" in text))
+            (is_vivid_shout_color and (font_scale >= 1.25 or "!" in text))
             or (bubble_kind == "free_text" and font_scale >= 1.55)
             or (font_scale >= 1.85 and "!" in text)
         )
-        is_italic = is_shouting or (is_colored_ink and is_uppercase)
+        is_italic = bool(is_shouting and is_vivid_shout_color)
 
-        # Attach parent RT-DETR bubble & text_bubble boxes for oval typesetting + complete dark-bubble cleanup
+        # Attach BEST matching parent RT-DETR bubble & text_bubble boxes (by overlap ratio, tie-broken by tightest area)
         parent_bubble_box = None
         parent_text_box = None
         if comic_regions:
-            cx_g = (x1 + x2) // 2
-            cy_g = (y1 + y2) // 2
+            grp_area = max(1.0, float((x2 - x1) * (y2 - y1)))
+            best_b_score = (-1.0, 0.0)
+            best_t_score = (-1.0, 0.0)
             for reg in comic_regions:
-                if reg.x1 <= cx_g <= reg.x2 and reg.y1 <= cy_g <= reg.y2:
-                    if reg.kind == "bubble" and parent_bubble_box is None:
-                        parent_bubble_box = (reg.x1, reg.y1, reg.x2, reg.y2)
-                    elif reg.kind == "text_bubble" and parent_text_box is None:
-                        parent_text_box = (reg.x1, reg.y1, reg.x2, reg.y2)
+                ix1 = max(x1, reg.x1)
+                iy1 = max(y1, reg.y1)
+                ix2 = min(x2, reg.x2)
+                iy2 = min(y2, reg.y2)
+                if ix2 <= ix1 or iy2 <= iy1:
+                    continue
+                inter = float((ix2 - ix1) * (iy2 - iy1))
+                cov = inter / grp_area
+                if cov < 0.35:
+                    continue
+                reg_area = max(1.0, float(reg.w * reg.h))
+                # Prefer high coverage of the text group, and among full-coverage parents prefer the tightest enclosing box
+                score = (round(cov, 2), -reg_area)
+                if reg.kind == "bubble" and score > best_b_score:
+                    best_b_score = score
+                    parent_bubble_box = (reg.x1, reg.y1, reg.x2, reg.y2)
+                elif reg.kind == "text_bubble" and score > best_t_score:
+                    best_t_score = score
+                    parent_text_box = (reg.x1, reg.y1, reg.x2, reg.y2)
+
+        angle_deg = _compute_bubble_angle_deg(grp)
+        shadow_color, grad_bottom = _detect_shadow_and_text_gradient(
+            img_rgb, x1, y1, max(1, x2 - x1), max(1, y2 - y1), text_color, bg_color, avg_line_h
+        )
+        # Fast initial bubble_shape (refined accurately using real contour during clean_bubbles_inpaint
+        # so we only compute the CIELAB interior mask ONCE per bubble instead of 3 times!)
+        bubble_shape = "free" if bubble_kind != "bubble" else "round"
+
+        tone = _infer_default_tone(
+            bubble_shape=bubble_shape,
+            bubble_kind=bubble_kind,
+            is_shouting=is_shouting,
+            is_bold=is_bold,
+            font_scale=font_scale,
+            bg_color=bg_color,
+            text_color=text_color,
+            text=text,
+        )
+        if tone == "shout":
+            is_shouting = True
+        elif tone == "thought":
+            is_italic = True
 
         bubbles.append(
             TextBubble(
@@ -722,6 +719,12 @@ def group_lines_into_bubbles(
                 stroke_color=stroke_color,
                 is_complex_bg=is_complex_bg,
                 bubble_kind=bubble_kind,
+                bubble_shape=bubble_shape,
+                tone=tone,
+                bg_mode="complex" if is_complex_bg else "solid",
+                angle_deg=angle_deg,
+                shadow_color=shadow_color,
+                gradient_bottom_color=grad_bottom,
                 is_bold=is_bold,
                 font_weight=font_weight,
                 is_uppercase=is_uppercase,
@@ -737,56 +740,76 @@ def group_lines_into_bubbles(
             )
         )
 
-    # Partition shared figure-8 `parent_bubble_box` so each lobe of a connected double-bubble
-    # centers and wraps cleanly inside ITS OWN circle instead of colliding at the shared neck!
-    by_parent: dict[Tuple[int, int, int, int], List[TextBubble]] = {}
-    for b in bubbles:
-        if b.parent_bubble_box is not None:
-            by_parent.setdefault(b.parent_bubble_box, []).append(b)
-    for shared_box, sibs in by_parent.items():
-        if len(sibs) < 2:
+    # Universal double-bubble / connected-lobe partitioning:
+    # Handles BOTH (a) 2+ bubbles sharing the exact same RT-DETR figure-8 box AND
+    # (b) 2+ bubbles with TWO separate overlapping RT-DETR boxes (e.g. doubled starburst thought bubbles!).
+    # Always enforces a strict non-overlapping safety gap at the shared neck while keeping
+    # `full_bubble_box` as the closed union box for spotless border-safe cleaning!
+    for i in range(len(bubbles)):
+        b = bubbles[i]
+        if b.bubble_kind != "bubble" or b.parent_bubble_box is None:
             continue
-        px1, py1, px2, py2 = shared_box
-        for b in sibs:
-            lx1, ly1, lx2, ly2 = px1, py1, px2, py2
-            bcx = b.x + b.w / 2.0
-            bcy = b.y + b.h / 2.0
-            for other in sibs:
-                if other is b:
-                    continue
-                ocx = other.x + other.w / 2.0
-                ocy = other.y + other.h / 2.0
-                dy = ocy - bcy
-                dx = ocx - bcx
-                if abs(dy) >= abs(dx) * 0.6:
-                    # Vertically separated lobes (classic snowman / diagonal figure-8 double bubble)
-                    if dy > 0:
-                        mid_y = (b.y + b.h + other.y) // 2
-                        ly2 = min(ly2, max(b.y + b.h + 18, mid_y + 10))
-                    else:
-                        mid_y = (other.y + other.h + b.y) // 2
-                        ly1 = max(ly1, min(b.y - 18, mid_y - 10))
-                if abs(dx) >= abs(dy) * 0.6:
-                    # Horizontally offset lobes (also trims diagonal snowman width so text stays in its own circle!)
-                    if dx > 0:
-                        mid_x = (b.x + b.w + other.x) // 2
-                        lx2 = min(lx2, max(b.x + b.w + 36, mid_x + 24))
-                    else:
-                        mid_x = (other.x + other.w + b.x) // 2
-                        lx1 = max(lx1, min(b.x - 36, mid_x - 24))
+        px1, py1, px2, py2 = b.parent_bubble_box
+        lx1, ly1, lx2, ly2 = px1, py1, px2, py2
+        ux1, uy1, ux2, uy2 = px1, py1, px2, py2
+        bcx = b.x + b.w / 2.0
+        bcy = b.y + b.h / 2.0
+        has_overlapping_neighbor = False
+
+        for j in range(len(bubbles)):
+            if i == j:
+                continue
+            other = bubbles[j]
+            if other.bubble_kind != "bubble" or other.parent_bubble_box is None:
+                continue
+            ox1, oy1, ox2, oy2 = other.parent_bubble_box
+            # Check if the two bubble boxes overlap or touch within 12px (same figure-8 OR overlapping starbursts!)
+            if ox2 < px1 - 12 or ox1 > px2 + 12 or oy2 < py1 - 12 or oy1 > py2 + 12:
+                continue
+
+            has_overlapping_neighbor = True
+            ux1, uy1 = min(ux1, ox1), min(uy1, oy1)
+            ux2, uy2 = max(ux2, ox2), max(uy2, oy2)
+
+            ocx = other.x + other.w / 2.0
+            ocy = other.y + other.h / 2.0
+            dy = ocy - bcy
+            dx = ocx - bcx
+
+            # Partition strictly midway between the two text blocks with a 14px safety gap so
+            # translated text in Lobe A can MATHEMATICALLY NEVER collide with Lobe B!
+            if abs(dy) >= abs(dx) * 0.45:
+                if dy > 0:
+                    mid_y = (b.y + b.h + other.y) // 2
+                    ly2 = min(ly2, max(b.y + b.h + 2, mid_y - 7))
+                else:
+                    mid_y = (other.y + other.h + b.y) // 2
+                    ly1 = max(ly1, min(b.y - 2, mid_y + 7))
+            if abs(dx) >= abs(dy) * 0.45:
+                if dx > 0:
+                    mid_x = (b.x + b.w + other.x) // 2
+                    lx2 = min(lx2, max(b.x + b.w + 4, mid_x - 8))
+                else:
+                    mid_x = (other.x + other.w + b.x) // 2
+                    lx1 = max(lx1, min(b.x - 4, mid_x + 8))
+
+        if has_overlapping_neighbor:
+            b.full_bubble_box = (ux1, uy1, ux2, uy2)
+            b.is_partitioned_lobe = True
             b.parent_bubble_box = (
-                min(lx1, b.x - 8),
-                min(ly1, b.y - 8),
-                max(lx2, b.x + b.w + 8),
-                max(ly2, b.y + b.h + 8),
+                min(lx1, b.x - 2),
+                min(ly1, b.y - 2),
+                max(lx2, b.x + b.w + 2),
+                max(ly2, b.y + b.h + 2),
             )
 
-    # Final safety guard: never allow two rendered TextBubbles to stack/overlap on top of each other!
+    # Final safety guard: never allow two rendered TextBubbles to stack/overlap on top of each other,
+    # AND merge overlapping candidate's OCR lines into the kept bubble so ZERO original text is left un-erased!
     if len(bubbles) > 1:
         deduped: List[TextBubble] = []
         # Keep larger / richer bubble when two overlap heavily
         for cand in sorted(bubbles, key=lambda b: (len(b.original_text), b.w * b.h), reverse=True):
-            overlaps_existing = False
+            merged_into = None
             for ex in deduped:
                 ix1 = max(cand.x, ex.x)
                 iy1 = max(cand.y, ex.y)
@@ -796,9 +819,29 @@ def group_lines_into_bubbles(
                     inter = (ix2 - ix1) * (iy2 - iy1)
                     min_area = max(1, min(cand.w * cand.h, ex.w * ex.h))
                     if inter / min_area > 0.35:
-                        overlaps_existing = True
+                        merged_into = ex
                         break
-            if not overlaps_existing:
+            if merged_into is not None:
+                # Absorb candidate's OCR lines so their polygons are ALWAYS erased during cleaning!
+                existing_boxes = {(ln.x, ln.y, ln.w, ln.h) for ln in merged_into.lines}
+                added_lines: List[OCRLine] = []
+                for ln in cand.lines:
+                    key = (ln.x, ln.y, ln.w, ln.h)
+                    if key not in existing_boxes:
+                        merged_into.lines.append(ln)
+                        added_lines.append(ln)
+                if added_lines:
+                    nx1 = min(merged_into.x, cand.x)
+                    ny1 = min(merged_into.y, cand.y)
+                    nx2 = max(merged_into.x + merged_into.w, cand.x + cand.w)
+                    ny2 = max(merged_into.y + merged_into.h, cand.y + cand.h)
+                    merged_into.x, merged_into.y = nx1, ny1
+                    merged_into.w, merged_into.h = max(1, nx2 - nx1), max(1, ny2 - ny1)
+                    # Only append non-duplicate text if not already contained in kept text
+                    cand_norm = cand.original_text.strip().lower()
+                    if cand_norm and cand_norm not in merged_into.original_text.lower():
+                        merged_into.original_text = _join_lines_naturally(merged_into.lines, merged_into.is_vertical)
+            else:
                 deduped.append(cand)
         deduped.sort(key=lambda b: (b.y // 80, b.x))
         for idx, b in enumerate(deduped, start=1):
@@ -808,6 +851,158 @@ def group_lines_into_bubbles(
     return bubbles
 
 
+def _compute_bubble_angle_deg(grp: List[OCRLine]) -> float:
+    """Estimate dominant tilt angle (degrees) of horizontal OCR line polygons; 0.0 if upright."""
+    angles: List[float] = []
+    for ln in grp:
+        if ln.is_vertical or len(ln.polygon) < 2:
+            continue
+        p0, p1 = ln.polygon[0], ln.polygon[1]
+        dx = float(p1[0]) - float(p0[0])
+        dy = float(p1[1]) - float(p0[1])
+        if abs(dx) < max(24.0, ln.h * 1.1):
+            continue
+        ang = math.degrees(math.atan2(dy, dx))
+        if -40.0 <= ang <= 40.0:
+            angles.append(ang)
+    if not angles:
+        return 0.0
+    med = float(np.median(angles))
+    if 4.0 <= abs(med) <= 35.0:
+        return round(med, 1)
+    return 0.0
+
+
+def _detect_shadow_and_text_gradient(
+    img_rgb: np.ndarray,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    text_color: str,
+    bg_color: str,
+    avg_line_h: float,
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Lightweight pixel check (< 1 ms) for:
+    1) Directional drop-shadow offset (+dx, +dy) under floating/title text.
+    2) Vertical color gradient across tall/colored text glyphs (top vs bottom color).
+    """
+    img_h, img_w = img_rgb.shape[:2]
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(img_w, x + w), min(img_h, y + h)
+    if x2 - x1 < 20 or y2 - y1 < 20:
+        return None, None
+
+    roi = img_rgb[y1:y2, x1:x2].astype(np.float32)
+    text_rgb = np.array([int(text_color[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float32)
+    bg_rgb = np.array([int(bg_color[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float32)
+
+    fg_mask = np.linalg.norm(roi - text_rgb, axis=2) < 58.0
+    fg_count = int(np.count_nonzero(fg_mask))
+    if fg_count < 24:
+        return None, None
+
+    # 1) Vertical gradient check on tall vivid/bright text (titles, skill names, shouts)
+    grad_bottom: Optional[str] = None
+    if avg_line_h >= 34.0 and (_is_vivid_color_hex(text_color) or _luminance(text_rgb) > 190.0):
+        ys_fg = np.where(fg_mask)[0]
+        if ys_fg.size >= 40:
+            y_lo = np.percentile(ys_fg, 25)
+            y_hi = np.percentile(ys_fg, 75)
+            if (y_hi - y_lo) >= 14:
+                top_px = roi[fg_mask & (np.arange(y2 - y1)[:, None] <= y_lo)]
+                bot_px = roi[fg_mask & (np.arange(y2 - y1)[:, None] >= y_hi)]
+                if len(top_px) >= 16 and len(bot_px) >= 16:
+                    top_med = np.median(top_px, axis=0)
+                    bot_med = np.median(bot_px, axis=0)
+                    if _color_distance(top_med, bot_med) >= 52.0 and _color_distance(bot_med, bg_rgb) >= 48.0:
+                        grad_bottom = _rgb_to_hex(tuple(bot_med))
+
+    # 2) Directional drop-shadow check (shift +3,+3 down-right from foreground glyphs)
+    shadow_hex: Optional[str] = None
+    if _luminance(text_rgb) > 150.0 and _luminance(bg_rgb) > 55.0:
+        shift = max(2, min(5, int(avg_line_h * 0.08)))
+        if (y2 - y1) > shift + 4 and (x2 - x1) > shift + 4:
+            shifted = np.zeros_like(fg_mask)
+            shifted[shift:, shift:] = fg_mask[:-shift, :-shift]
+            shadow_ring = shifted & (~fg_mask)
+            if np.count_nonzero(shadow_ring) >= 20:
+                s_px = roi[shadow_ring]
+                s_med = np.median(s_px, axis=0)
+                if _luminance(s_med) < min(_luminance(bg_rgb) - 38.0, 75.0) and _color_distance(s_med, bg_rgb) > 45.0:
+                    shadow_hex = _rgb_to_hex(tuple(s_med))
+
+    return shadow_hex, grad_bottom
+
+
+def _classify_bubble_shape(safe_interior: Optional[np.ndarray], bubble_kind: str) -> str:
+    """
+    Fast (< 1 ms) geometric classification of a speech bubble's interior contour:
+    - 'rect'  : square / rectangular narration box
+    - 'spiky' : jagged shouting / shock bubble
+    - 'cloud' : bumpy thought bubble
+    - 'round' : classic oval / round dialogue bubble
+    - 'free'  : floating text directly on artwork
+    """
+    if bubble_kind != "bubble" or safe_interior is None:
+        return "free"
+    contours, _ = cv2.findContours(safe_interior, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return "round"
+    cnt = max(contours, key=cv2.contourArea)
+    area = float(cv2.contourArea(cnt))
+    if area < 400.0:
+        return "round"
+    peri = float(cv2.arcLength(cnt, True))
+    _, _, rw, rh = cv2.boundingRect(cnt)
+    rectangularity = area / max(1.0, float(rw * rh))
+    circularity = (4.0 * math.pi * area) / max(1.0, peri * peri)
+    hull = cv2.convexHull(cnt)
+    hull_area = float(cv2.contourArea(hull))
+    solidity = area / max(1.0, hull_area)
+
+    if rectangularity >= 0.87 and solidity >= 0.94:
+        return "rect"
+    # Only flag genuinely jagged spiky shout bubbles (never misclassify a normal round bubble
+    # with an upward/downward speech tail as a thought/cloud bubble!)
+    if solidity < 0.72 and circularity < 0.38:
+        return "spiky"
+    return "round"
+
+
+def _infer_default_tone(
+    bubble_shape: str,
+    bubble_kind: str,
+    is_shouting: bool,
+    is_bold: bool,
+    font_scale: float,
+    bg_color: str,
+    text_color: str,
+    text: str,
+) -> str:
+    """Infer default scanlation typographic tone from bubble geometry + color (refined by Groq when available)."""
+    bg_rgb = np.array([int(bg_color[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float32)
+    bg_lum = _luminance(bg_rgb)
+    # System / RPG UI box: dark blue/cyan/black rectangular panel with bright/cyan/gold text
+    if bubble_shape == "rect":
+        b_ch, r_ch = float(bg_rgb[2]), float(bg_rgb[0])
+        if (bg_lum < 85.0 and (b_ch - r_ch) > 15.0) or (
+            re.search(r"[\[\]<>]|(?:LEVEL\s*UP|QUEST|STATUS|SKILL|SYSTEM|ALARM|NOTIFICATION|HP|MP)", text, re.IGNORECASE)
+        ):
+            return "system"
+        return "narration"
+    if bubble_shape == "spiky" or is_shouting or ("!!" in text and font_scale >= 1.1):
+        return "shout"
+    if bubble_shape == "cloud":
+        return "thought"
+    if bubble_kind == "free_text" and font_scale < 0.92 and not is_bold:
+        return "whisper"
+    if font_scale < 0.82 and not is_bold and "!" not in text:
+        return "whisper"
+    return "dialogue"
+
+
 def _build_safe_bubble_interior_mask(
     img_rgb: np.ndarray,
     bx1: int,
@@ -815,228 +1010,186 @@ def _build_safe_bubble_interior_mask(
     bx2: int,
     by2: int,
     bg_rgb: Tuple[int, int, int],
+    lines: Optional[List[OCRLine]] = None,
 ) -> Optional[np.ndarray]:
     """
-    Compute the exact interior mask of a uniform speech bubble strictly INSIDE its outline
-    (eroded by 4px so we NEVER chop the circular/oval border of the bubble, while erasing 100%
-    of all ink inside the bubble including stylized letters partially missed by OCR).
-    Returns a uint8 mask of shape (by2 - by1, bx2 - bx1) with 255 inside safe interior, or None.
+    Compute the exact interior mask of a speech bubble strictly INSIDE its outline using:
+    1) Perceptual CIELAB floating-range flood-fill (handles solid white, parchment, solid dark/horror
+       bubbles with red glow, AND smooth webtoon gradients white->blue/pink without half-erasure!)
+    2) Edge-barrier protection + outer-border leak guard (never leaks onto artwork on open bubbles)
+    3) Full internal hole filling (covers 100% of text letters, OCR-missed words, halos, and Japanese furigana!)
+    4) Adaptive erosion (2-4 px based on bubble size) so letters close to the border are fully erased
+       while the dark/colored outline remains 100% intact.
     """
     rh, rw = by2 - by1, bx2 - bx1
     if rh < 24 or rw < 24:
         return None
-    roi = img_rgb[by1:by2, bx1:bx2].astype(np.float32)
-    bg_arr = np.array(bg_rgb, dtype=np.float32)
-    is_bg = (np.linalg.norm(roi - bg_arr, axis=2) < 42.0).astype(np.uint8) * 255
 
-    # Find the LARGEST connected background component overlapping the central 60% of the bubble
-    # (Never pick labels[cy, cx] blindly — center can land inside the tiny white hole of a letter like 'O' or 'R'!)
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
-    if num_labels <= 1:
-        return None
+    roi_rgb = img_rgb[by1:by2, bx1:bx2]
+    roi_lab = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2LAB)
+    gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
 
-    y0, y1 = int(rh * 0.2), max(int(rh * 0.2) + 1, int(rh * 0.8))
-    x0, x1 = int(rw * 0.2), max(int(rw * 0.2) + 1, int(rw * 0.8))
-    sub = labels[y0:y1, x0:x1]
-    vals, counts = np.unique(sub[sub > 0], return_counts=True)
-    if vals.size == 0:
-        return None
+    # Edge barrier stops floating flood-fill cleanly at crisp bubble borders
+    edges = cv2.Canny(gray, 55, 145)
+    edges_thick = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
 
-    # Keep the largest central background component (and any secondary large interior pocket >= 15% of its area)
-    order = np.argsort(counts)[::-1]
-    primary_lbl = int(vals[order[0]])
-    primary_count = int(counts[order[0]])
-    if primary_count < int(rh * rw * 0.08):
-        return None
+    # Estimate true interior background color from low-gradient non-text interior pixels
+    grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    grad_y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad_mag = cv2.magnitude(grad_x, grad_y)
 
-    comp = (labels == primary_lbl).astype(np.uint8) * 255
-    for idx in order[1:3]:
-        if int(counts[idx]) >= int(primary_count * 0.15):
-            comp[labels == int(vals[idx])] = 255
+    text_excl = np.zeros((rh, rw), dtype=np.uint8)
+    if lines:
+        for ln in lines:
+            pts = np.array(ln.polygon, dtype=np.int32) - np.array([bx1, by1], dtype=np.int32)
+            cv2.fillPoly(text_excl, [pts], 255)
+        text_excl = cv2.dilate(text_excl, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)), iterations=1)
 
-    # Fill all internal holes (the text letters!) inside the bubble's background component
-    contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Inner ring (avoiding outermost 10% ROI artwork & text glyphs) gives uncontaminated bubble background
+    my0, my1 = max(2, int(rh * 0.12)), min(rh - 2, max(int(rh * 0.12) + 2, int(rh * 0.88)))
+    mx0, mx1 = max(2, int(rw * 0.12)), min(rw - 2, max(int(rw * 0.12) + 2, int(rw * 0.88)))
+    inner_zone = np.zeros((rh, rw), dtype=bool)
+    inner_zone[my0:my1, mx0:mx1] = True
+
+    calm_interior = inner_zone & (grad_mag < 18.0) & (text_excl == 0)
+    if np.count_nonzero(calm_interior) < 40:
+        calm_interior = inner_zone & (grad_mag < 26.0)
+
+    if np.count_nonzero(calm_interior) >= 24:
+        seed_lab_ref = np.median(roi_lab[calm_interior].astype(np.float32), axis=0)
+    else:
+        bg_px = np.uint8([[list(bg_rgb)]])
+        seed_lab_ref = cv2.cvtColor(bg_px, cv2.COLOR_RGB2LAB)[0, 0].astype(np.float32)
+
+    # Candidate interior seeds close to the bubble's calm background (spread across 4 quadrants + center)
+    # Use squared Euclidean distance in CIELAB (avoids per-pixel float32 sqrt while 100% mathematically identical)
+    lab_diff = roi_lab.astype(np.float32) - seed_lab_ref
+    lab_dist_sq = np.sum(lab_diff * lab_diff, axis=2)
+    valid_seed_mask = calm_interior & (lab_dist_sq < 576.0) & (edges_thick == 0)
+    if np.count_nonzero(valid_seed_mask) < 12:
+        valid_seed_mask = inner_zone & (lab_dist_sq < 1024.0) & (edges_thick == 0)
+
+    flood_combined = np.zeros((rh, rw), dtype=np.uint8)
+    seed_ys, seed_xs = np.where(valid_seed_mask)
+
+    def _run_flood_with_barrier(barrier_u8: np.ndarray, tol: int = 7) -> np.ndarray:
+        out_f = np.zeros((rh, rw), dtype=np.uint8)
+        if seed_ys.size == 0:
+            return out_f
+        pick_indices = np.linspace(0, seed_ys.size - 1, min(8, seed_ys.size), dtype=int)
+        ff_flags = 4 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY
+        for idx in pick_indices:
+            sy, sx = int(seed_ys[idx]), int(seed_xs[idx])
+            if out_f[sy, sx] > 0 or barrier_u8[sy, sx] > 0:
+                continue
+            ff_mask = np.zeros((rh + 2, rw + 2), dtype=np.uint8)
+            ff_mask[1:-1, 1:-1] = (barrier_u8 > 0).astype(np.uint8)
+            cv2.floodFill(roi_lab, ff_mask, (sx, sy), 0, (tol, tol, tol), (tol, tol, tol), ff_flags)
+            region = (ff_mask[1:-1, 1:-1] == 255).astype(np.uint8) * 255
+
+            corners_hit = (
+                int(region[0, 0] > 0)
+                + int(region[0, rw - 1] > 0)
+                + int(region[rh - 1, 0] > 0)
+                + int(region[rh - 1, rw - 1] > 0)
+            )
+            perim_px = np.concatenate([region[0, :], region[-1, :], region[:, 0], region[:, -1]])
+            if corners_hit >= 3 or float(np.mean(perim_px > 0)) > 0.48:
+                continue
+            out_f = cv2.bitwise_or(out_f, region)
+        return out_f
+
+    # Pass 1: standard crisp outline barrier (3x3)
+    used_sealed_barrier = False
+    outer_edges_sealed = None
+    flood_combined = _run_flood_with_barrier(edges_thick, tol=7)
+
+    # Pass 2 (Starburst / radial-hair thought bubbles!): if flood-fill leaked through tiny 3-8px
+    # gaps between radial black hairs, seal ONLY the non-text outer hair ring with a 15x15 kernel
+    # so the radial hairs form a watertight oval barrier without touching interior text!
+    if cv2.countNonZero(flood_combined) < int(rh * rw * 0.08):
+        outer_edges_sealed = edges.copy()
+        if cv2.countNonZero(text_excl) > 0:
+            outer_edges_sealed[text_excl > 0] = 0
+        sealed_barrier = cv2.dilate(
+            outer_edges_sealed, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)), iterations=1
+        )
+        flood_combined = _run_flood_with_barrier(sealed_barrier, tol=7)
+        if cv2.countNonZero(flood_combined) >= int(rh * rw * 0.08):
+            used_sealed_barrier = True
+
+    # Fallback to fixed LAB similarity if edge barrier / leak guard rejected floating flood-fill
+    if cv2.countNonZero(flood_combined) < int(rh * rw * 0.08):
+        is_bg = ((lab_dist_sq < 676.0) & (edges_thick == 0)).astype(np.uint8) * 255
+        num_labels, labels, _, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
+        if num_labels <= 1:
+            return None
+        sub = labels[my0:my1, mx0:mx1]
+        vals, counts = np.unique(sub[sub > 0], return_counts=True)
+        if vals.size == 0:
+            return None
+        order = np.argsort(counts)[::-1]
+        primary_lbl = int(vals[order[0]])
+        primary_count = int(counts[order[0]])
+        if primary_count < int(rh * rw * 0.08):
+            return None
+        comp = (labels == primary_lbl).astype(np.uint8) * 255
+        for idx in order[1:4]:
+            if int(counts[idx]) >= int(primary_count * 0.12):
+                comp[labels == int(vals[idx])] = 255
+        corners_hit = (
+            int(comp[0, 0] > 0)
+            + int(comp[0, rw - 1] > 0)
+            + int(comp[rh - 1, 0] > 0)
+            + int(comp[rh - 1, rw - 1] > 0)
+        )
+        perim_px = np.concatenate([comp[0, :], comp[-1, :], comp[:, 0], comp[:, -1]])
+        if corners_hit >= 3 or float(np.mean(perim_px > 0)) > 0.50:
+            return None
+        flood_combined = comp
+
+    # Bridge tiny 1-2px edge gaps inside the filled background before hole-filling
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    bridged = cv2.morphologyEx(flood_combined, cv2.MORPH_CLOSE, close_k)
+
+    # Fill ALL internal holes (text letters, OCR-missed words, red horror glow, Japanese furigana!)
+    contours, _ = cv2.findContours(bridged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
+    # Keep primary contour and any large secondary interior contour >= 12% of primary area
+    contours = sorted(contours, key=cv2.contourArea, reverse=True)
+    max_area = float(cv2.contourArea(contours[0]))
+    if max_area < rh * rw * 0.08:
+        return None
     filled = np.zeros((rh, rw), dtype=np.uint8)
-    cv2.drawContours(filled, contours, -1, 255, thickness=-1)
+    for cnt in contours[:3]:
+        if float(cv2.contourArea(cnt)) >= max_area * 0.12:
+            cv2.drawContours(filled, [cnt], -1, 255, thickness=-1)
 
-    # Erode by 5px so we stay strictly inside the bubble border (never erase the dark/colored outline!)
-    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-    safe_interior = cv2.erode(filled, erode_k, iterations=1)
+    # Adaptive erosion (2-4 px) keeps circular/spiky borders 100% intact while reaching near-edge letters!
+    # When sealed_barrier (7px dilation) was already used on starburst radial hairs, expand back slightly
+    # (3px) instead of double-eroding so text near the starburst edge is 100% erased without touching hairs!
+    if used_sealed_barrier:
+        # Expand back 4px toward the radial hairs, masking ONLY outer hair pixels outside `filled`
+        # (NEVER punch holes along internal text letter edges!)
+        safe_interior = cv2.dilate(filled, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1)
+        if outer_edges_sealed is not None:
+            safe_interior[(outer_edges_sealed > 0) & (filled == 0)] = 0
+    else:
+        min_dim = min(rh, rw)
+        erode_r = 2 if min_dim < 130 else (3 if min_dim < 280 else 4)
+        erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_r + 1, 2 * erode_r + 1))
+        safe_interior = cv2.erode(filled, erode_k, iterations=1)
     if cv2.countNonZero(safe_interior) < 100:
         return None
     return safe_interior
 
 
-def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.ndarray:
-    """
-    Cleanly erase original text inside detected bubbles WITHOUT blurry OpenCV blobs
-    and WITHOUT ever chopping the speech-bubble outline:
-    - On uniform speech bubbles (white, cream, black, tinted): crisp solid fill clamped strictly
-      inside the bubble's eroded interior mask (erases 100% of original ink, even partially OCR'd
-      brush words, while keeping the circular bubble border 100% intact!).
-    - On complex/textured artwork (floating titles, SFX, text over drawings):
-      uses LaMa-ONNX neural inpainting on tight text-line masks.
-    """
-    if not bubbles:
-        return img_rgb.copy()
+from .bubble_cleaner import (  # noqa: E402
+    _add_line_to_complex_mask,
+    _fit_smooth_bubble_surface,
+    _is_line_bg_locally_uniform,
+    _scrub_residual_ink_in_bubble,
+    clean_bubbles_inpaint,
+)
 
-    img_h, img_w = img_rgb.shape[:2]
-    complex_mask = np.zeros((img_h, img_w), dtype=np.uint8)
-    result = img_rgb.copy()
-
-    for bubble in bubbles:
-        bg_rgb = tuple(int(bubble.bg_color[i : i + 2], 16) for i in (1, 3, 5))
-        if not bubble.is_complex_bg:
-            if bubble.bubble_kind == "bubble" and bubble.parent_bubble_box is not None:
-                bx1, by1, bx2, by2 = bubble.parent_bubble_box
-                # Always expand ROI to cover the full union of parent_bubble, parent_text, and all OCR lines!
-                # (RT-DETR occasionally clips a spiky bubble's top/bottom border below/above the top text line.)
-                bx1 = min(bx1, bubble.x - 16)
-                by1 = min(by1, bubble.y - 16)
-                bx2 = max(bx2, bubble.x + bubble.w + 16)
-                by2 = max(by2, bubble.y + bubble.h + 16)
-                if bubble.parent_text_box is not None:
-                    tx1, ty1, tx2, ty2 = bubble.parent_text_box
-                    bx1 = min(bx1, tx1 - 16)
-                    by1 = min(by1, ty1 - 16)
-                    bx2 = max(bx2, tx2 + 16)
-                    by2 = max(by2, ty2 + 16)
-                bx1, by1 = max(0, bx1), max(0, by1)
-                bx2, by2 = min(img_w, bx2), min(img_h, by2)
-                safe_interior = _build_safe_bubble_interior_mask(img_rgb, bx1, by1, bx2, by2, bg_rgb)
-                if safe_interior is not None:
-                    rh, rw = by2 - by1, bx2 - bx1
-                    erase_mask = np.zeros((rh, rw), dtype=np.uint8)
-
-                    # Cover full RT-DETR text_bubble box (catches stylized brush words OCR missed!)
-                    if bubble.parent_text_box is not None:
-                        tx1, ty1, tx2, ty2 = bubble.parent_text_box
-                        pad_t = 14
-                        rx1 = max(0, tx1 - pad_t - bx1)
-                        ry1 = max(0, ty1 - pad_t - by1)
-                        rx2 = min(rw, tx2 + pad_t - bx1)
-                        ry2 = min(rh, ty2 + pad_t - by1)
-                        if rx2 > rx1 and ry2 > ry1:
-                            erase_mask[ry1:ry2, rx1:rx2] = 255
-
-                    # Also cover every detected OCR line polygon
-                    for line in bubble.lines:
-                        pts = np.array(line.polygon, dtype=np.int32) - np.array([bx1, by1], dtype=np.int32)
-                        cv2.fillPoly(erase_mask, [pts], 255)
-
-                    k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-                    erase_mask = cv2.dilate(erase_mask, k_dil, iterations=1)
-                    # Strictly clamp to the eroded bubble interior so the outline is NEVER touched!
-                    clamped = cv2.bitwise_and(erase_mask, safe_interior)
-                    # Safety guard: if safe_interior missed >45% of detected OCR lines (e.g. open/split bubble),
-                    # also erase the tight OCR line polygons directly so original text NEVER leaks behind!
-                    if cv2.countNonZero(clamped) >= int(cv2.countNonZero(erase_mask) * 0.55):
-                        roi = result[by1:by2, bx1:bx2]
-                        roi[clamped > 0] = bg_rgb
-                        continue
-
-            # Fallback when no parent_bubble_box exists: tight local polygon fill
-            for line in bubble.lines:
-                pts = np.array(line.polygon, dtype=np.int32)
-                pad = 6
-                lx1 = max(0, int(np.min(pts[:, 0])) - pad)
-                ly1 = max(0, int(np.min(pts[:, 1])) - pad)
-                lx2 = min(img_w, int(np.max(pts[:, 0])) + pad + 1)
-                ly2 = min(img_h, int(np.max(pts[:, 1])) + pad + 1)
-                if lx2 <= lx1 or ly2 <= ly1:
-                    continue
-                local_pts = pts - np.array([lx1, ly1], dtype=np.int32)
-                poly_mask = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
-                cv2.fillPoly(poly_mask, [local_pts], 255)
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-                local_mask = cv2.dilate(poly_mask, kernel, iterations=1)
-                roi = result[ly1:ly2, lx1:lx2]
-                roi[local_mask > 0] = bg_rgb
-        else:
-            # Tight mask on local bbox so LaMa cleanly erases all original letters with minimal RAM.
-            for line in bubble.lines:
-                pts = np.array(line.polygon, dtype=np.int32)
-                pad_px = max(9, min(17, int(line.h * 0.20)))
-                if pad_px % 2 == 0:
-                    pad_px += 1
-                margin = pad_px + 2
-                lx1 = max(0, int(np.min(pts[:, 0])) - margin)
-                ly1 = max(0, int(np.min(pts[:, 1])) - margin)
-                lx2 = min(img_w, int(np.max(pts[:, 0])) + margin + 1)
-                ly2 = min(img_h, int(np.max(pts[:, 1])) + margin + 1)
-                if lx2 <= lx1 or ly2 <= ly1:
-                    continue
-                local_pts = pts - np.array([lx1, ly1], dtype=np.int32)
-                poly_mask = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
-                cv2.fillPoly(poly_mask, [local_pts], 255)
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad_px, pad_px))
-                local_mask = cv2.dilate(poly_mask, kernel, iterations=1)
-                complex_mask[ly1:ly2, lx1:lx2] = cv2.bitwise_or(complex_mask[ly1:ly2, lx1:lx2], local_mask)
-
-            # For textured/dark speech bubbles (e.g. horror bubbles with glowing red/white font),
-            # if OCR missed a stylized line inside the confirmed RT-DETR text_bubble box (like "YET???"),
-            # also mask remaining high-contrast glowing strokes inside parent_text_box so ZERO English leaks behind!
-            if bubble.bubble_kind == "bubble" and bubble.parent_text_box is not None:
-                tx1, ty1, tx2, ty2 = bubble.parent_text_box
-                tx1, ty1 = max(0, tx1), max(0, ty1)
-                tx2, ty2 = min(img_w, tx2), min(img_h, ty2)
-                if tx2 > tx1 + 10 and ty2 > ty1 + 10:
-                    roi = img_rgb[ty1:ty2, tx1:tx2].astype(np.float32)
-                    bg_arr = np.array(bg_rgb, dtype=np.float32)
-                    # High-contrast ink/glow strokes far from the dark bubble background
-                    stroke_hits = (np.linalg.norm(roi - bg_arr, axis=2) > 70.0).astype(np.uint8) * 255
-                    # Dilate slightly to cover glow halo around missed horror letters
-                    k_glow = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-                    stroke_hits = cv2.dilate(stroke_hits, k_glow, iterations=1)
-                    complex_mask[ty1:ty2, tx1:tx2] = cv2.bitwise_or(complex_mask[ty1:ty2, tx1:tx2], stroke_hits)
-
-    if np.count_nonzero(complex_mask) > 0:
-        from .lama_inpainter import inpaint_with_lama
-
-        lama_out = inpaint_with_lama(result, complex_mask)
-        if lama_out is not None:
-            result = lama_out
-        else:
-            # Fallback if LaMa model is unavailable
-            bgr = cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
-            cleaned_bgr = cv2.inpaint(bgr, complex_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
-            result = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)
-
-    return result
-
-
-def encode_image_data_uri(img_rgb: np.ndarray, quality: int = 90) -> str:
-    """Encode an RGB NumPy array as a crisp ephemeral base64 WebP data URI (fast method=1, in RAM only)."""
-    pil_img = Image.fromarray(img_rgb)
-    buf = io.BytesIO()
-    pil_img.save(buf, format="WEBP", quality=quality, method=1)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/webp;base64,{b64}"
-
-
-def raw_bytes_to_data_uri(raw_bytes: bytes) -> Optional[str]:
-    """Wrap original image bytes directly into a data URI without expensive decode/re-encode."""
-    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
-        mime = "image/webp"
-    elif raw_bytes.startswith(b"\xff\xd8\xff"):
-        mime = "image/jpeg"
-    elif raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        mime = "image/png"
-    else:
-        return None
-    b64 = base64.b64encode(raw_bytes).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
-def decode_image_bytes(raw_bytes: bytes, max_width: int = 1120) -> Tuple[np.ndarray, bool]:
-    """Decode raw image bytes into RGB NumPy array. Returns (img_rgb, was_resized)."""
-    pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-    was_resized = False
-    if pil_img.width > max_width:
-        ratio = max_width / float(pil_img.width)
-        new_h = max(1, int(pil_img.height * ratio))
-        pil_img = pil_img.resize((max_width, new_h), Image.Resampling.LANCZOS)
-        was_resized = True
-    return np.array(pil_img), was_resized

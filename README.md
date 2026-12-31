@@ -1,241 +1,132 @@
-# MangaTrack 📚
+# MangaTrack
 
-Application web Django pour suivre votre lecture de mangas, manhwas et manhuas.
+Application web Django de suivi de lecture de **mangas, manhwas et manhuas**, couplée à un **microservice de traduction et lecteur plein écran temps réel** (zéro image stockée sur serveur).
 
-## 🌟 Fonctionnalités
+## Fonctionnalités principales
 
-- **Gestion de bibliothèque** : Ajoutez et organisez vos séries préférées
-- **Suivi de lecture** : Marquez les chapitres lus et suivez votre progression
-- **Statistiques** : Visualisez vos statistiques de lecture (séries, chapitres, notes)
-- **Favoris** : Marquez vos séries favorites pour y accéder rapidement
-- **Historique** : Consultez l'historique complet de vos lectures
-- **Profils utilisateurs** : Gestion multi-utilisateurs avec profils personnalisés
-- **Filtres et tri** : Recherchez et triez votre bibliothèque selon vos critères
-- **Responsive Design** : Interface adaptée mobile, tablette et desktop
+- **Bibliothèque & import 1-clic AniList** : Recherche instantanée HTMX dans le catalogue local + API GraphQL AniList (couvertures, bannières, synopsis, genres, chapitres totaux).
+- **Suivi de lecture rapide** : Incrément `+1` instantané en HTMX, support des chapitres décimaux (`12.5`), passage automatique au statut *Terminé*, favoris, notes sur 10 et historique complet.
+- **Traducteur de chapitres en 3 passes (`translator_service`)** :
+  1. **Scan (`RT-DETR v2 ONNX` + `RapidOCR`)** : détection des bulles, boîtes de narration et textes libres, extraction géométrique des couleurs/contours/formes.
+  2. **Traduction contextuelle du chapitre** : traduction intégrale en une requête LLM via Groq (avec synopsis/genres AniList et mémoire glissante inter-lots) + repli automatique gratuit sur Google Translate.
+  3. **Nettoyage & lettrage BD (`typesetter`)** : effacement chirurgical en 3 niveaux (remplissage CIELAB fermé, surface quadratique de dégradé 2D, ou inpainting neural `LaMa-ONNX`) et composition typographique multi-rôles.
+- **Lecteur dédié plein écran (`/translator/read/<id>/`)** : Modes Webtoon (défilement continu) et Manga (page à page), bascule VO/Traduction instantanée, navigation chapitre précédent/suivant, synchronisation automatique avec la bibliothèque.
+- **Zéro stockage permanent d'images** : Cache navigateur `IndexedDB` (24 h) côté client + cache partagé SQLite/zlib de métadonnées JSON compressées (14 jours, ~1,5 Ko/page, aucune image) côté worker.
 
-## 🛠 Stack Technique
+## Architecture & Stack Technique
 
 | Composant | Technologie |
-|-----------|-------------|
-| Backend | Django 6.0.4 |
-| Base de données | PostgreSQL (Supabase) |
-| Authentification | Django Auth (session-based) |
-| UI Framework | Tailwind CSS + DaisyUI |
-| ORM | Django ORM (psycopg2) |
-| Stockage médias | Local (à migrer vers Supabase Storage) |
+|---|---|
+| Application Web (`src/`) | Django 6.0.4, HTMX 2, Tailwind CSS + DaisyUI, WhiteNoise |
+| Base de données | PostgreSQL (Supabase) via `psycopg2-binary` |
+| Stockage couvertures | AWS S3 (`django-storages` + `boto3`), repli local automatique (`mediafiles/`) |
+| Worker Traduction (`translator_service/`) | FastAPI, Uvicorn, ONNX Runtime (`RT-DETR`, `RapidOCR`, `LaMa`), OpenCV, Pillow, `pyphen` |
+| Sécurité inter-services | Jetons éphémères signés `HMAC-SHA256` (`TRANSLATOR_API_SECRET`), CORS restreint, anti-SSRF par saut & anti-DNS rebinding |
+| Déploiement | Web Django sur **Vercel** (`vercel.json`) ou Docker (`Dockerfile.web`) · Worker sur **VPS (Caddy HTTPS)** ou Docker (`translator_service/Dockerfile`) |
 
-## 📁 Structure du projet
+## Structure du dépôt
 
-```
+```text
 mangatrack/
-├── src/                      # Dossier source principal
+├── src/                        # Application Django (racine du service web Vercel)
+│   ├── build.py                # Script de build Vercel (Tailwind + collectstatic)
 │   ├── manage.py
-│   ├── config/               # Configuration Django
-│   │   ├── settings.py
-│   │   ├── urls.py
-│   │   └── wsgi.py
-│   ├── tracker/              # App métier principale
-│   │   ├── models.py        # Modèles de données
-│   │   ├── views.py         # Vues et logique
-│   │   ├── forms.py         # Formulaires
-│   │   ├── urls.py          # URLs de l'app
-│   │   └── templates/       # Templates HTML
-│   └── static/              # Fichiers statiques
-├── mediafiles/              # Stockage local des images
-├── .env                     # Variables d'environnement
-└── README.md
+│   ├── config/                 # settings.py, urls.py, wsgi.py, .env
+│   ├── tracker/                # Bibliothèque, AniList, progression, notifications, sites
+│   │   ├── models.py
+│   │   ├── views.py            # Vues bibliothèque, catalogue AniList & chapitres
+│   │   ├── views_account.py    # Authentification, profil, préférences
+│   │   └── views_community.py  # Notifications HTMX & sites de lecture
+│   ├── translator/             # Interface studio, lecteur plein écran & synchro bibliothèque
+│   │   ├── models.py           # Historique léger (métadonnées uniquement)
+│   │   ├── views.py            # Proxy unifié & vues lecteur
+│   │   ├── worker_auth.py      # Signature HMAC des jetons worker
+│   │   └── library_sync.py     # Rattachement automatique aux séries AniList
+│   └── static/                 # CSS/JS du lecteur & feuille Tailwind compilée
+├── translator_service/         # Microservice FastAPI de traduction de planches
+│   ├── main.py                 # API FastAPI (/api/extract, /api/scan-page, /api/translate-chapter, /api/render-page)
+│   ├── auth.py                 # Vérification HMAC & origines CORS
+│   ├── extractor.py            # Extracteur multi-sites + protection SSRF/redirections/DNS
+│   ├── bubble_detector.py      # Détecteur RT-DETR ONNX
+│   ├── ocr_engine.py           # Moteur RapidOCR ONNX
+│   ├── image_models.py         # Modèles OCRLine/TextBubble & codecs WebP en RAM
+│   ├── style_and_inpaint.py    # Regroupement spatial, couleurs & masques intérieurs
+│   ├── bubble_cleaner.py       # Nettoyage 3-niveaux (solide, dégradé quadratique, LaMa-ONNX)
+│   ├── translator_engine.py    # Traduction LLM Groq + fallback Google Translate
+│   ├── font_manager.py         # Sélection de polices BD & typographie multilingue
+│   ├── typesetter.py           # Mise en page équilibrée (programmation dynamique) & rendu 2x
+│   ├── json_cache.py           # Cache JSON compressé SQLite/zlib (14 jours, 0 image)
+│   └── tests/                  # Tests unitaires et sécurité du microservice
+├── Dockerfile.web              # Conteneur Gunicorn multi-threads pour Django
+├── vercel.json                 # Configuration Vercel Services (Django)
+├── pyproject.toml              # Dépendances web Python (prod + extra [dev])
+├── requirements.txt            # Dépendances web de production figées
+├── requirements-dev.txt        # Dépendances de développement local
+└── .env.example                # Modèle des variables d'environnement
 ```
 
-## 🚀 Installation
+## Installation en local
 
-### Prérequis
+> **Important** : nommez votre environnement virtuel `.venv` (et non `.env`) pour éviter toute confusion avec un fichier de variables d'environnement. Le fichier de configuration lu par Django se place dans `src/config/.env`.
 
-- Python 3.10+
-- PostgreSQL (ou compte Supabase)
-- pip
+1. **Créer l'environnement virtuel et installer les dépendances**
+   ```bash
+   python -m venv .venv
+   # Windows PowerShell :
+   .\.venv\Scripts\Activate.ps1
+   # Linux / macOS :
+   source .venv/bin/activate
 
-### Étapes d'installation
+   pip install -r requirements-dev.txt
+   pip install -r translator_service/requirements.txt
+   ```
 
-1. **Cloner le repository**
-```bash
-git clone https://github.com/votre-username/mangatrack.git
-cd mangatrack
-```
+2. **Configurer `src/config/.env`**
+   Copiez `.env.example` vers `src/config/.env` et renseignez `SECRET_KEY`, `DATABASE_URL` (ou `sqlite:///db.sqlite3` en local) ainsi que `TRANSLATOR_API_SECRET` si souhaité.
 
-2. **Créer un environnement virtuel**
-```bash
-python -m venv venv
-source venv/bin/activate  # Sur Windows: venv\Scripts\activate
-```
+3. **Initialiser la base de données**
+   ```bash
+   cd src
+   python manage.py migrate
+   python manage.py loaddata tracker/fixtures/genres.json
+   python manage.py createsuperuser
+   ```
 
-3. **Installer les dépendances**
-```bash
-pip install -r requirements.txt
-```
+4. **Démarrer les deux services**
+   - Terminal 1 (microservice de traduction sur le port `8001`) :
+     ```bash
+     uvicorn translator_service.main:app --host 127.0.0.1 --port 8001 --reload
+     ```
+   - Terminal 2 (application web Django sur le port `8000`) :
+     ```bash
+     cd src
+     python manage.py runserver
+     ```
 
-4. **Configurer les variables d'environnement**
-
-Créez un fichier `.env` à la racine du projet :
-
-```env
-SECRET_KEY=votre-secret-key-django
-DEBUG=True
-ALLOWED_HOSTS=localhost,127.0.0.1
-DATABASE_URL=postgresql://user:password@host:port/database
-MEDIA_URL=/media/
-MEDIA_ROOT=mediafiles
-```
-
-5. **Exécuter les migrations**
-```bash
-cd src
-python manage.py makemigrations
-python manage.py migrate
-```
-
-6. **Charger les fixtures de genres**
-```bash
-python manage.py loaddata tracker/fixtures/genres.json
-```
-
-7. **Créer un superutilisateur**
-```bash
-python manage.py createsuperuser
-```
-
-8. **Lancer le serveur de développement**
-```bash
-python manage.py runserver
-```
-
-L'application sera accessible sur `http://localhost:8000`
-
-## 📖 Utilisation
-
-### Premiers pas
-
-1. **Créer un compte** : Inscrivez-vous via le formulaire d'inscription
-2. **Ajouter une série** : Cliquez sur "Ajouter une série" dans votre bibliothèque
-3. **Suivre votre lecture** : Marquez les chapitres lus sur la page de détail
-4. **Organiser** : Utilisez les statuts (En cours, Terminé, En pause, Abandonné)
-5. **Noter** : Attribuez une note de 1 à 10 à vos séries
-
-### Fonctionnalités principales
-
-- **Dashboard** : Vue d'ensemble de votre activité de lecture
-- **Bibliothèque** : Liste de toutes vos séries avec filtres et tri
-- **Détail de série** : Informations complètes et historique de lecture
-- **Profil** : Statistiques personnelles et paramètres du compte
-
-## 🗄️ Modèles de données
-
-### Series
-- Informations partagées entre tous les utilisateurs
-- Champs : titre, type (manga/manhwa/manhua), auteur, couverture, genres
-
-### UserSeries
-- Série dans la bibliothèque d'un utilisateur
-- Champs : statut, favori, note, notes personnelles
-
-### ReadingEntry
-- Entrée d'historique de lecture
-- Champs : numéro de chapitre, date de lecture
-
-## 🔧 Configuration
-
-### Base de données
-
-Le projet utilise PostgreSQL via Supabase. Pour configurer votre propre base de données :
-
-1. Modifiez `DATABASE_URL` dans le fichier `.env`
-2. Exécutez les migrations
-
-### Stockage des médias
-
-Actuellement, les images sont stockées localement dans `mediafiles/`. Pour migrer vers Supabase Storage :
-
-1. Installez les dépendances :
-```bash
-pip install django-storages boto3
-```
-
-2. Configurez les variables d'environnement :
-```env
-AWS_ACCESS_KEY_ID=votre-access-key
-AWS_SECRET_ACCESS_KEY=votre-secret-key
-AWS_STORAGE_BUCKET_NAME=votre-bucket
-AWS_S3_REGION_NAME=us-east-1
-```
-
-3. Mettez à jour `settings.py` pour utiliser `S3Boto3Storage`
-
-## 🧪 Tests
-
-Pour exécuter les tests :
+## Tests & Vérifications
 
 ```bash
+# Tests Django (tracker + translator)
 cd src
 python manage.py test
+
+# Vérification de sécurité de déploiement Django
+python manage.py check --deploy
+
+# Tests unitaires du microservice translator_service (depuis la racine)
+cd ..
+python -m unittest discover -s translator_service/tests -v
 ```
 
-## 📝 Développement
+## Déploiement en production
 
-### Conventions de code
+1. **Django sur Vercel** (`vercel.json`, racine `src/`) :
+   - Configurer `SECRET_KEY` (50+ caractères aléatoires), `DEBUG=False`, `DATABASE_URL`, `ALLOWED_HOSTS`, `TRANSLATOR_SERVICE_URL`, `TRANSLATOR_PUBLIC_URL`, et `TRANSLATOR_API_SECRET`.
+   - Les en-têtes HTTPS (`HSTS`, `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`) s'activent automatiquement lorsque `DEBUG=False`.
+2. **Worker `translator_service` sur VPS (Docker + Caddy HTTPS)** :
+   - Renseigner le même `TRANSLATOR_API_SECRET`, `CORS_ALLOWED_ORIGINS=https://votre-domaine.vercel.app`, et optionnellement `GROQ_API_KEY`.
+   - Le profil matériel (`runtime_config.py`) détecte automatiquement les cœurs CPU disponibles ou le mode basse mémoire (`LOW_MEM_MODE=1`).
 
-- Suivez les conventions PEP 8
-- Utilisez des noms descriptifs pour les variables et fonctions
-- Commentez le code complexe
+## Licence
 
-### Structure des vues
-
-Toutes les vues sont décorées avec `@login_required` pour protéger l'accès.
-
-### Templates
-
-Les templates utilisent Tailwind CSS et DaisyUI pour le styling.
-
-## 🚢 Déploiement
-
-### Railway
-
-1. Connectez votre repository GitHub à Railway
-2. Configurez les variables d'environnement
-3. Déployez automatiquement
-
-### Render
-
-1. Connectez votre repository GitHub à Render
-2. Configurez les variables d'environnement
-3. Déployez automatiquement
-
-## 🤝 Contribution
-
-Les contributions sont les bienvenues ! Pour contribuer :
-
-1. Fork le projet
-2. Créez une branche pour votre fonctionnalité (`git checkout -b feature/AmazingFeature`)
-3. Committez vos changements (`git commit -m 'Add some AmazingFeature'`)
-4. Push vers la branche (`git push origin feature/AmazingFeature`)
-5. Ouvrez une Pull Request
-
-## 📄 Licence
-
-Ce projet est sous licence MIT. Voir le fichier LICENSE pour plus de détails.
-
-## 👥 Auteurs
-
-- **Votre Nom** - *Travail initial* - [votre-profile](https://github.com/votre-username)
-
-## 🙏 Remerciements
-
-- Django pour le framework web
-- Tailwind CSS et DaisyUI pour le design
-- Supabase pour l'hébergement de la base de données
-
-## 📧 Contact
-
-Pour toute question ou suggestion, n'hésitez pas à ouvrir une issue sur GitHub.
-
----
-
-**Note** : Ce projet est développé à des fins éducatives et personnelles.
+Projet sous licence [MIT](LICENSE).

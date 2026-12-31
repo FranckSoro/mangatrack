@@ -9,9 +9,10 @@ urlpatterns = [
     path('', include('tracker.urls')),
 ]
 
+import importlib.util
 import os
 
-if settings.DEBUG and not os.getenv('VERCEL'):
+if settings.DEBUG and not os.getenv('VERCEL') and importlib.util.find_spec("django_browser_reload") is not None:
     urlpatterns += [
         path("__reload__/", include("django_browser_reload.urls")),
     ]

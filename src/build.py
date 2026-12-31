@@ -1,7 +1,5 @@
-# src/build.py
 #!/usr/bin/env python
-"""Build script for Vercel deployment"""
-import os
+"""Build script for Vercel deployment."""
 import shutil
 import subprocess
 import sys
@@ -11,7 +9,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def run_command(cmd, cwd=None):
-    """Exécute une commande shell et affiche la sortie"""
+    """Exécute une commande shell et affiche la sortie."""
     print(f"Running: {' '.join(cmd) if isinstance(cmd, list) else cmd}")
     result = subprocess.run(
         cmd if isinstance(cmd, list) else cmd.split(),

@@ -15,12 +15,30 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from typing import Dict, List, Optional, Tuple
 
 import httpx
 from langdetect import DetectorFactory, LangDetectException, detect
+
+_HTTP_POOL_LOCK = threading.Lock()
+_SHARED_TRANSLATOR_HTTP: Optional[httpx.Client] = None
+
+
+def _get_translator_http_client() -> httpx.Client:
+    """Shared Keep-Alive TLS pool for Groq, Google Translate, Ollama & LibreTranslate calls."""
+    global _SHARED_TRANSLATOR_HTTP
+    if _SHARED_TRANSLATOR_HTTP is not None and not _SHARED_TRANSLATOR_HTTP.is_closed:
+        return _SHARED_TRANSLATOR_HTTP
+    with _HTTP_POOL_LOCK:
+        if _SHARED_TRANSLATOR_HTTP is None or _SHARED_TRANSLATOR_HTTP.is_closed:
+            _SHARED_TRANSLATOR_HTTP = httpx.Client(
+                timeout=30.0,
+                limits=httpx.Limits(max_keepalive_connections=12, max_connections=24, keepalive_expiry=60.0),
+            )
+        return _SHARED_TRANSLATOR_HTTP
 
 try:
     import wordninja
@@ -393,15 +411,23 @@ def postprocess_translation(text: str, target_lang: str, original_was_shouting: 
         for pattern, repl in fr_fixes:
             t = re.sub(pattern, repl, t, flags=re.IGNORECASE)
 
-        # Clean spacing before French double punctuation (NBSP prevents awkward orphan ? or !)
-        t = re.sub(r"\s+([?!])", "\u00a0\\1", t)
+        # Clean spacing before French double punctuation (NBSP prevents orphan ? / ! / !! on new lines!)
+        t = re.sub(r"\s+([?!;:]+)", "\u00a0\\1", t)
         t = re.sub(r"\s+([.,])", r"\1", t)
 
         # Ensure sentence starts with a clean uppercase letter (except intentional lowercase continuation after "...")
         if t and t[0].islower():
             t = t[0].upper() + t[1:]
+    elif target_lang in ("en", "es", "de", "it", "pt"):
+        # Non-French Latin languages: no space before ? ! . , : ;
+        t = re.sub(r"\s+([?!.,:;]+)", r"\1", t)
+        if target_lang == "es":
+            # Glue Spanish inverted punctuation tightly to the following word
+            t = re.sub(r"([¿¡])\s+", r"\1", t)
+        if t and t[0].islower():
+            t = t[0].upper() + t[1:]
 
-    if original_was_shouting and len(t) <= 32 and ("!" in t):
+    if target_lang not in ("ja", "ko", "zh-CN", "zh") and original_was_shouting and len(t) <= 32 and ("!" in t):
         t = t.upper()
 
     return t
@@ -483,67 +509,71 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
         )
     }
 
-    with httpx.Client(timeout=25.0, headers=headers) as client:
-        # Attempt 1: Contextual paragraph batching in chunks of up to 20 bubbles
-        # (keeps scene dialogues coherent even on full 100-bubble chapter fallbacks!)
-        if len(texts) >= 2:
-            all_ctx_parts: List[str] = []
-            ctx_ok = True
-            for i in range(0, len(texts), 20):
-                chunk = texts[i : i + 20]
-                clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in chunk]
-                joined = "\n\n".join(clean_inputs)
-                if len(joined) > 4200:
+    client = _get_translator_http_client()
+    # Attempt 1: Contextual paragraph batching in chunks of up to 20 bubbles
+    # (keeps scene dialogues coherent even on full 100-bubble chapter fallbacks!)
+    if len(texts) >= 2:
+        all_ctx_parts: List[str] = []
+        ctx_ok = True
+        for i in range(0, len(texts), 20):
+            chunk = texts[i : i + 20]
+            clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in chunk]
+            joined = "\n\n".join(clean_inputs)
+            if len(joined) > 4200:
+                ctx_ok = False
+                break
+            try:
+                resp = client.post(
+                    "https://translate.googleapis.com/translate_a/t",
+                    params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
+                    data={"q": [joined]},
+                    headers=headers,
+                    timeout=25.0,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                raw_out = ""
+                if isinstance(data, list) and data:
+                    item = data[0]
+                    raw_out = item[0] if isinstance(item, list) and item else str(item)
+                elif isinstance(data, str):
+                    raw_out = data
+                parts = [p.strip() for p in re.split(r"\n\s*\n", raw_out.strip()) if p.strip()]
+                if len(parts) == len(chunk):
+                    all_ctx_parts.extend(parts)
+                else:
                     ctx_ok = False
                     break
-                try:
-                    resp = client.post(
-                        "https://translate.googleapis.com/translate_a/t",
-                        params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
-                        data={"q": [joined]},
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                    raw_out = ""
-                    if isinstance(data, list) and data:
-                        item = data[0]
-                        raw_out = item[0] if isinstance(item, list) and item else str(item)
-                    elif isinstance(data, str):
-                        raw_out = data
-                    parts = [p.strip() for p in re.split(r"\n\s*\n", raw_out.strip()) if p.strip()]
-                    if len(parts) == len(chunk):
-                        all_ctx_parts.extend(parts)
-                    else:
-                        ctx_ok = False
-                        break
-                except Exception as exc:
-                    logger.debug("Contextual paragraph batch fallback: %s", exc)
-                    ctx_ok = False
-                    break
-            if ctx_ok and len(all_ctx_parts) == len(texts):
-                return all_ctx_parts
+            except Exception as exc:
+                logger.debug("Contextual paragraph batch fallback: %s", exc)
+                ctx_ok = False
+                break
+        if ctx_ok and len(all_ctx_parts) == len(texts):
+            return all_ctx_parts
 
-        # Fallback: exact 1-to-1 multi-q batch
-        results: List[str] = []
-        chunk_size = 25
-        for i in range(0, len(texts), chunk_size):
-            chunk = texts[i : i + chunk_size]
-            resp = client.post(
-                "https://translate.googleapis.com/translate_a/t",
-                params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
-                data={"q": chunk},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            # When sl='auto', each item may be [translated_text, detected_lang]; otherwise string
-            if isinstance(data, list) and len(data) == len(chunk):
-                for item in data:
-                    if isinstance(item, list) and item:
-                        results.append(str(item[0]).strip())
-                    else:
-                        results.append(str(item).strip())
-            else:
-                raise RuntimeError(f"Unexpected translate_a/t batch payload length: {len(data)}")
+    # Fallback: exact 1-to-1 multi-q batch
+    results: List[str] = []
+    chunk_size = 25
+    for i in range(0, len(texts), chunk_size):
+        chunk = texts[i : i + chunk_size]
+        resp = client.post(
+            "https://translate.googleapis.com/translate_a/t",
+            params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
+            data={"q": chunk},
+            headers=headers,
+            timeout=25.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        # When sl='auto', each item may be [translated_text, detected_lang]; otherwise string
+        if isinstance(data, list) and len(data) == len(chunk):
+            for item in data:
+                if isinstance(item, list) and item:
+                    results.append(str(item[0]).strip())
+                else:
+                    results.append(str(item).strip())
+        else:
+            raise RuntimeError(f"Unexpected translate_a/t batch payload length: {len(data)}")
     return results
 
 
@@ -660,6 +690,36 @@ def _parse_groq_translations(
     return None
 
 
+_VALID_TONE_TAGS = {"dialogue", "thought", "shout", "narration", "whisper", "system"}
+
+
+def _parse_groq_styles(parsed: object, expected_count: int) -> Optional[List[Optional[str]]]:
+    """Parse optional semantic tone tags returned by Groq ({"styles": {"1": "shout", ...}} or list)."""
+    if not isinstance(parsed, dict):
+        return None
+    raw = parsed.get("styles")
+    if isinstance(raw, dict):
+        out: List[Optional[str]] = [None] * expected_count
+        any_found = False
+        for idx in range(expected_count):
+            val = raw.get(str(idx + 1))
+            if val is None and (idx + 1) in raw:
+                val = raw.get(idx + 1)
+            if isinstance(val, str):
+                tag = val.strip().lower()
+                if tag in _VALID_TONE_TAGS:
+                    out[idx] = tag
+                    any_found = True
+        return out if any_found else None
+    if isinstance(raw, list) and len(raw) == expected_count:
+        out = [
+            (str(v).strip().lower() if isinstance(v, str) and str(v).strip().lower() in _VALID_TONE_TAGS else None)
+            for v in raw
+        ]
+        return out if any(out) else None
+    return None
+
+
 def _translate_via_groq(
     texts: List[str],
     source_lang: str,
@@ -669,6 +729,7 @@ def _translate_via_groq(
     series_genres: Optional[str] = None,
     history: Optional[List[Tuple[str, str]]] = None,
     full_chapter_mode: bool = False,
+    out_styles: Optional[List[Optional[str]]] = None,
 ) -> Optional[List[str]]:
     """
     Contextual scantrad-grade LLM translation via Groq Free Tier with automatic multi-model cascade:
@@ -718,13 +779,16 @@ def _translate_via_groq(
     use_keyed = full_chapter_mode or len(texts) > 12
     if use_keyed:
         json_rule = (
-            f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": {{\"1\": \"...\", \"2\": \"...\", ...}}}} "
-            f"avec TOUTES les clés de \"1\" à \"{len(texts)}\", sans sauter ni fusionner aucun numéro."
+            f"6. Réponds UNIQUEMENT en JSON strict : "
+            f"{{\"translations\": {{\"1\": \"...\", \"2\": \"...\", ...}}, \"styles\": {{\"1\": \"dialogue\", ...}}}} "
+            f"avec TOUTES les clés de \"1\" à \"{len(texts)}\", sans sauter ni fusionner aucun numéro. "
+            "Dans \"styles\", indique uniquement le ton si pertinent parmi : dialogue, thought, shout, narration, whisper, system."
         )
     else:
         json_rule = (
-            f"6. Réponds UNIQUEMENT en JSON strict : {{\"translations\": [...]}} "
-            f"avec EXACTEMENT {len(texts)} chaînes dans le même ordre."
+            f"6. Réponds UNIQUEMENT en JSON strict : "
+            f"{{\"translations\": [...], \"styles\": [...]}} "
+            f"avec EXACTEMENT {len(texts)} chaînes dans le même ordre (valeurs de styles : dialogue, thought, shout, narration, whisper, system)."
         )
 
     scope_label = "du chapitre complet" if full_chapter_mode else "de la planche"
@@ -766,11 +830,12 @@ def _translate_via_groq(
             }
             if "gpt-oss" in model_name:
                 payload["reasoning_effort"] = "low"
-            with httpx.Client(timeout=http_timeout, headers=headers) as client:
-                resp = client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    json=payload,
-                )
+            resp = _get_translator_http_client().post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                json=payload,
+                headers=headers,
+                timeout=http_timeout,
+            )
 
             if resp.status_code == 429:
                 body_low = resp.text.lower()
@@ -793,6 +858,9 @@ def _translate_via_groq(
             parsed = json.loads(content)
             results = _parse_groq_translations(parsed, len(texts), texts, source_lang, target_lang)
             if results is not None:
+                if out_styles is not None:
+                    parsed_styles = _parse_groq_styles(parsed, len(texts))
+                    out_styles[:] = parsed_styles if parsed_styles is not None else ([None] * len(texts))
                 return results
             logger.warning("Groq '%s' returned mismatched translation payload for %d bubbles.", model_name, len(texts))
         except Exception as exc:
@@ -811,6 +879,7 @@ def translate_chapter_bubbles(
     series_synopsis: Optional[str] = None,
     series_genres: Optional[str] = None,
     previous_context: Optional[List[Tuple[str, str]]] = None,
+    out_styles: Optional[List[Optional[str]]] = None,
 ) -> Tuple[str, List[str], str]:
     """
     Translate a chapter (or 5-page scene batch) in ONE contextual LLM request
@@ -846,6 +915,7 @@ def translate_chapter_bubbles(
     # Above 130 bubbles -> chunk at 115 so JSON output stays safely inside max_completion_tokens.
     max_chunk = 130 if len(normalized) <= 130 else 115
     translated_all: List[str] = []
+    styles_all: List[Optional[str]] = []
     used_groq_any = False
     used_google_any = False
     rolling_history: List[Tuple[str, str]] = []
@@ -861,6 +931,7 @@ def translate_chapter_bubbles(
     for start in range(0, len(normalized), max_chunk):
         chunk = normalized[start : start + max_chunk]
         chunk_tr: Optional[List[str]] = None
+        chunk_styles: List[Optional[str]] = [None] * len(chunk)
         chunk_llm = False
 
         try:
@@ -886,6 +957,7 @@ def translate_chapter_bubbles(
                         series_genres=series_genres,
                         history=rolling_history if rolling_history else None,
                         full_chapter_mode=True,
+                        out_styles=chunk_styles,
                     )
                     if chunk_tr is not None:
                         chunk_llm = True
@@ -919,6 +991,7 @@ def translate_chapter_bubbles(
                     pass
 
         translated_all.extend(chunk_tr)
+        styles_all.extend(chunk_styles)
         for s, t in zip(chunk[-10:], chunk_tr[-10:]):
             if s.strip() and t.strip():
                 rolling_history.append((s.strip(), t.strip()))
@@ -941,6 +1014,8 @@ def translate_chapter_bubbles(
     else:
         engine_used = "google"
 
+    if out_styles is not None:
+        out_styles[:] = styles_all
     return (detected_lang if detected_lang != "auto" else "en"), final_texts, engine_used
 
 

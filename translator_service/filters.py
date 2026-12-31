@@ -44,7 +44,9 @@ def _is_known_real_word(word: str) -> bool:
 CREDIT_BRAND_RE = re.compile(
     r"(asurascans?|asuracomic|reaperscans?|flamescans?|luminousscans?|voidscans?|"
     r"mangadex|webtoons?\.com|discord\.gg|patreon\.com|ko-fi\.com|paypal|"
-    r"join\s+our\s+discord|read\s+(?:only\s+)?(?:at|on)\s+\w+|recruiting\s+(?:staff|translators?|cleaners?))",
+    r"join\s+our\s+discord|"
+    r"read\s+(?:only\s+)?(?:at|on)\s+(?:https?://|[a-z0-9-]+\.(?:com|net|org|to|gg|io|me)|asura|reaper|flame|luminous|void|mangadex)|"
+    r"recruiting\s+(?:staff|translators?|cleaners?))",
     re.IGNORECASE,
 )
 
@@ -67,10 +69,25 @@ STOPWORDS = {
 }
 
 
+def _is_credit_or_role_bubble(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return True
+    if CREDIT_BRAND_RE.search(t) or STUDIO_AUTHOR_CREDIT_RE.search(t):
+        return True
+    # Pure scanlation role badge (e.g. "TL: John", "PR / CL / TS")
+    if SCANLATION_ROLES_RE.search(t) and len(t) <= 45:
+        return True
+    return False
+
+
 def is_scanlation_credit_page(bubbles: List[TextBubble], img_w: int, img_h: int) -> bool:
     """
-    Return True if the page is a scanlation credit/promo banner (start or end of chapter)
-    that should be displayed untouched in VO.
+    Return True ONLY when the whole page is a dedicated scanlation credit/promo banner
+    (start or end of chapter) with essentially zero real story dialogue bubbles.
+    A real story page or tall webtoon strip that merely carries a stray watermark
+    (e.g. 'ASURASCANSCOM') MUST NEVER be skipped as a credit page — individual watermark
+    bubbles are stripped later inside `filter_bubbles_for_quality`.
     """
     if not bubbles:
         return False
@@ -78,14 +95,30 @@ def is_scanlation_credit_page(bubbles: List[TextBubble], img_w: int, img_h: int)
     combined = " ".join(b.original_text for b in bubbles)
     has_brand = bool(CREDIT_BRAND_RE.search(combined))
     role_matches = set(m.upper() for m in SCANLATION_ROLES_RE.findall(combined))
+    if not has_brand and len(role_matches) < 2:
+        return False
 
-    # Typical banner image (not a huge 10,000px story strip) with scanlation team branding or roles
-    is_banner_height = img_h <= max(2200, int(img_w * 2.5))
-    if has_brand and (is_banner_height or len(role_matches) >= 1 or len(bubbles) <= 12):
-        return True
-    if len(role_matches) >= 2 and is_banner_height:
-        return True
-    return False
+    # Count genuine story dialogue bubbles (never treat a page with real dialogue as a credit banner!)
+    story_dialogue_count = 0
+    for b in bubbles:
+        if _is_credit_or_role_bubble(b.original_text):
+            continue
+        if b.bubble_kind == "bubble":
+            alnum_len = len(re.findall(r"[A-Za-zÀ-ÿ0-9\u3040-\u9fff\uac00-\ud7af]", b.original_text or ""))
+            if alnum_len >= 4:
+                story_dialogue_count += 1
+
+    # Any page with >= 2 real story speech bubbles is a story page (keep dialogue, strip watermark only)
+    if story_dialogue_count >= 2:
+        return False
+
+    # Tall webtoon story strips (> 2600px) are only credit pages if they have ZERO story bubbles
+    is_banner_height = img_h <= max(2400, int(img_w * 2.6))
+    if not is_banner_height:
+        return story_dialogue_count == 0 and has_brand and len(bubbles) <= 4
+
+    # Short banner/credit card with brand or >= 2 scanlation role tags and <= 1 non-credit bubble
+    return True
 
 
 def is_studio_or_author_credit(text: str) -> bool:
@@ -136,11 +169,19 @@ def is_graphic_title_logo(bubble: TextBubble, chapter_title: Optional[str]) -> b
             partial_matches += 1
 
     match_ratio = max(exact_matches, partial_matches) / max(1, len(bubble_words))
-    # Require >= 2 matching title words AND majority of the block to be title words
+    # 1) Multi-word match (>= 2 matching title words)
     if exact_matches >= 2 and match_ratio >= 0.5:
         return True
     if partial_matches >= 2 and match_ratio >= 0.65 and (bubble.is_complex_bg or bubble.bubble_kind == "free_text"):
         return True
+    # 2) Illustrated cover title split by OCR into 1-word fragments (e.g. "GENIUS" and "BERS" from
+    #    "The Martial Genius Who Remembers Everything"): skip single/double title fragments floating
+    #    on complex artwork (NEVER skips clean white dialogue bubbles!).
+    if (bubble.bubble_kind == "free_text" or bubble.is_complex_bg) and len(bubble_words) <= 2:
+        if (exact_matches >= 1 or partial_matches >= 1) and match_ratio >= 0.99:
+            # Guard: must be a distinctive title fragment (>= 4 chars) with no sentence-ending period
+            if all(len(bw) >= 4 for bw in bubble_words) and "." not in raw_txt:
+                return True
     return False
 
 

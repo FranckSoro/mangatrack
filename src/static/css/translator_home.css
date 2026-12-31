@@ -1,0 +1,102 @@
+.manga-page-stage {
+    position: relative;
+    width: 100%;
+    user-select: none;
+    overflow: hidden;
+    background: #0f172a;
+    line-height: 0;
+}
+.manga-page-stage img {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+.bubble-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.bubble-box {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 4px 10px;
+    pointer-events: auto;
+    cursor: pointer;
+    border-radius: 8px;
+    transition: outline 0.15s ease, background-color 0.15s ease;
+}
+.bubble-text {
+    display: block;
+    width: 100%;
+    line-height: 1.18;
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    word-break: normal;
+    font-family: "Comic Neue", "Barlow Condensed", "Trebuchet MS", sans-serif;
+}
+.bubble-text.comic-dialogue {
+    font-family: "Comic Neue", "Barlow Condensed", sans-serif;
+    letter-spacing: 0em;
+    line-height: 1.18;
+}
+.bubble-text.comic-shout {
+    font-family: "Bangers", "Barlow Condensed", sans-serif;
+    letter-spacing: 0.04em;
+    line-height: 1.14;
+}
+.bubble-box:hover {
+    outline: 1.5px dashed rgba(99, 102, 241, 0.75);
+}
+.bubble-box.peek-original {
+    background: rgba(15, 23, 42, 0.92) !important;
+    z-index: 20;
+}
+.bubble-box.peek-original .bubble-text {
+    display: block !important;
+    color: #f8fafc !important;
+    text-shadow: none !important;
+}
+.bubble-box.server-hotspot .bubble-text {
+    display: none !important;
+}
+.bubble-box.server-hotspot.peek-original .bubble-text {
+    display: block !important;
+}
+/* Seamless edge-to-edge vertical webtoon mode (no borders or headers cutting strips!) */
+#reader-pages.webtoon-seamless .page-slot-card {
+    border-radius: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+}
+#reader-pages.webtoon-seamless .page-slot-header.page-done {
+    display: none !important;
+}
+/* Immersive reader auto-hide chrome on scroll down / reveal on scroll up */
+#reader-controls-bar {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    will-change: transform, opacity;
+}
+body.reader-chrome-hidden #reader-controls-bar {
+    transform: translateY(-160%);
+    opacity: 0;
+    pointer-events: none;
+}
+#reader-scroll-hairline {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 2px;
+    width: 0%;
+    background-color: #E11D48;
+    z-index: 60;
+    pointer-events: none;
+    opacity: 0;
+    transition: width 0.1s linear, opacity 0.25s ease;
+}
+body.reader-chrome-hidden #reader-scroll-hairline {
+    opacity: 1;
+}

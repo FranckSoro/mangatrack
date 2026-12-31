@@ -7,24 +7,28 @@ dependencies = [
     "asgiref==3.11.1",
     "boto3==1.43.3",
     "botocore==1.43.3",
-    "django-browser-reload==1.21.0",
     "django-environ==0.13.0",
     "django-storages==1.14.6",
-    "django-tailwind==4.4.2",
     "httpx==0.28.1",
     "jmespath==1.1.0",
     "pillow==12.2.0",
-    "psycopg2-binary",
+    "psycopg2-binary>=2.9.10,<3.0",
     "python-slugify==8.0.4",
     "s3transfer==0.17.0",
     "sqlparse==0.5.5",
+    "tzdata==2026.2",
     "urllib3==2.6.3",
     "whitenoise==6.12.0",
-    "tzdata==2026.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "django-browser-reload==1.21.0",
+    "django-tailwind==4.4.2",
 ]
 
 [project.scripts]
-app = "config.wsgi:application"   # ← correct car racine = src/
+app = "config.wsgi:application"   # Point d'entrée WSGI (racine Vercel = src/)
 
 [tool.vercel.scripts]
 build = "python build.py"

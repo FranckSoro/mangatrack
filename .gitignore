@@ -91,6 +91,9 @@ logs/
 *.tmp
 *.temp
 
+free-claude-code/
 free-claude-Code/
 staticfiles/
 translator_service/models/
+translator_service/scripts/_bench_out/
+translator_service/scripts/samples/

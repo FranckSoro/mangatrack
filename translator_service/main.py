@@ -7,6 +7,7 @@ MangaTrack Open-Source Manga/Webtoon Translation Microservice (FastAPI).
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import hashlib
 import logging
@@ -20,15 +21,29 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .auth import (
+    extract_request_token,
+    get_cors_allowed_origins,
+    get_worker_secret,
+    is_auth_required,
+    verify_worker_auth_token,
+)
 from .bubble_detector import DEFAULT_DETECTOR_PATH, detect_comic_regions, get_bubble_detector_session
-from .extractor import ExtractionError, extract_chapter_from_url, fetch_image_bytes
+from .extractor import (
+    ExtractionError,
+    extract_chapter_from_url,
+    extract_series_metadata_from_url,
+    fetch_image_bytes,
+)
 from .filters import filter_bubbles_for_quality
 from .json_cache import SharedJsonTranslationCache
 from .lama_inpainter import get_lama_session
 from .ocr_engine import detect_ocr_lines, detect_ocr_lines_in_regions, get_ocr_engine
 from .runtime_config import (
+    DECODED_IMAGE_CACHE_BYTES,
     INFERENCE_CONCURRENCY,
     IS_LOW_MEM,
     ONNX_INTRA_THREADS,
@@ -55,10 +70,15 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Preload lightweight ONNX models (RT-DETR + OCR); keep LaMa lazy to stay comfortably under 2GB RAM."""
+    if not is_auth_required():
+        logger.warning(
+            "TRANSLATOR_API_SECRET non configuré : les routes /api/* acceptent les requêtes locales sans jeton."
+        )
+
     def _warmup():
         try:
             get_bubble_detector_session()
-            get_ocr_engine("en")
+            get_ocr_engine("default")
             logger.info("Core ONNX models preloaded (LaMa loads lazily on complex artwork).")
         except Exception as exc:
             logger.warning("Model warmup skipped: %s", exc)
@@ -76,10 +96,23 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=get_cors_allowed_origins(),
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Translator-Token"],
 )
+
+
+@app.middleware("http")
+async def enforce_worker_api_auth(request: Request, call_next):
+    """Protect all `/api/*` endpoints when `TRANSLATOR_API_SECRET` or `TRANSLATOR_REQUIRE_AUTH` is enabled."""
+    if request.method != "OPTIONS" and request.url.path.startswith("/api/"):
+        token = extract_request_token(request.headers)
+        if not verify_worker_auth_token(token):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": {"message": "Authentification invalide ou expirée pour le moteur de traduction."}},
+            )
+    return await call_next(request)
 
 
 class EphemeralPageCache:
@@ -146,11 +179,124 @@ class EphemeralBytesCache:
                 self._total_bytes -= len(evicted[1])
 
 
+class EphemeralDecodedImageCache:
+    """Byte-bounded RAM cache of decoded/resized read-only RGB arrays between Pass 1 (scan) and Pass 3 (render)."""
+
+    def __init__(self, max_bytes: int = 0, ttl_seconds: int = 120):
+        self.max_bytes = max(0, int(max_bytes))
+        self.ttl_seconds = ttl_seconds
+        self._store: "OrderedDict[str, tuple[float, Any, bool, int]]" = OrderedDict()
+        self._total_bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, key: Optional[str]):
+        if not key or self.max_bytes <= 0:
+            return None
+        with self._lock:
+            item = self._store.get(key)
+            if not item:
+                return None
+            expires_at, arr, was_resized, nbytes = item
+            if time.time() > expires_at:
+                self._store.pop(key, None)
+                self._total_bytes -= nbytes
+                return None
+            self._store.move_to_end(key)
+            return arr, was_resized
+
+    def set(self, key: Optional[str], arr, was_resized: bool) -> None:
+        if not key or self.max_bytes <= 0:
+            return
+        nbytes = int(getattr(arr, "nbytes", 0))
+        if nbytes <= 0 or nbytes > (self.max_bytes * 2) // 3:
+            return
+        arr.flags.writeable = False
+        with self._lock:
+            old = self._store.pop(key, None)
+            if old:
+                self._total_bytes -= old[3]
+            self._store[key] = (time.time() + self.ttl_seconds, arr, was_resized, nbytes)
+            self._total_bytes += nbytes
+            while self._total_bytes > self.max_bytes and self._store:
+                _, _, _, evicted_bytes = self._store.popitem(last=False)
+                self._total_bytes -= evicted_bytes
+
+
 page_cache = EphemeralPageCache(max_items=PAGE_CACHE_ITEMS, ttl_seconds=300)
 raw_image_cache = EphemeralBytesCache(max_bytes=RAW_IMAGE_CACHE_BYTES, ttl_seconds=300)
+decoded_image_cache = EphemeralDecodedImageCache(max_bytes=DECODED_IMAGE_CACHE_BYTES, ttl_seconds=120)
 shared_json_cache = SharedJsonTranslationCache()
-# Vercel Hobby (2GB / 1 vCPU): Semaphore(1); Local / multi-core VPS: parallel page inference
+# Async semaphore prevents zombie requests (from disconnected mobile/browser clients or Retraduire)
+# from piling up inside threadpool threads and blocking the VPS for 5-10 minutes!
 _INFERENCE_SEMAPHORE = threading.Semaphore(INFERENCE_CONCURRENCY)
+_ASYNC_SEM_LOCK = threading.Lock()
+_ASYNC_SEMS: Dict[int, asyncio.Semaphore] = {}
+
+
+def _get_async_inference_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    lid = id(loop)
+    sem = _ASYNC_SEMS.get(lid)
+    if sem is None:
+        with _ASYNC_SEM_LOCK:
+            sem = _ASYNC_SEMS.get(lid)
+            if sem is None:
+                sem = asyncio.Semaphore(INFERENCE_CONCURRENCY)
+                _ASYNC_SEMS[lid] = sem
+    return sem
+
+
+async def _run_cancellable_inference(request: Request, fn, *args):
+    """
+    Acquire an inference slot ONLY while the HTTP client is still connected, and cancel mid-flight
+    if the user refreshes, closes the tab, or taps 'Retraduire ce chapitre'!
+    """
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={"message": "Client disconnected before queue."})
+
+    sem = _get_async_inference_sem()
+    # Wait for semaphore while polling client disconnect every 0.25s so dead requests vanish immediately
+    while True:
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail={"message": "Client disconnected while queued."})
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=0.25)
+            break
+        except asyncio.TimeoutError:
+            continue
+
+    cancel_event = threading.Event()
+    done_event = asyncio.Event()
+
+    async def _watch_disconnect():
+        while not done_event.is_set():
+            try:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    return
+            except Exception:
+                return
+            try:
+                await asyncio.wait_for(done_event.wait(), timeout=0.35)
+            except asyncio.TimeoutError:
+                pass
+
+    watcher = asyncio.create_task(_watch_disconnect())
+    try:
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail={"message": "Client disconnected at start."})
+        return await asyncio.to_thread(fn, *args, cancel_event)
+    except InterruptedError:
+        logger.info("Aborted in-flight inference promptly after client disconnect.")
+        raise HTTPException(status_code=499, detail={"message": "Request aborted by client."})
+    finally:
+        done_event.set()
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            pass
+        sem.release()
 
 
 class ExtractRequest(BaseModel):
@@ -198,7 +344,19 @@ class RenderPageRequest(BaseModel):
     detected_lang: str = "en"
     skip_free_text: bool = False
     save_cache: bool = True
+    omit_duplicate_original: bool = False
     bubbles: List[Dict[str, Any]] = []
+
+
+def _decode_cached(raw_bytes: bytes, image_key: Optional[str] = None):
+    if image_key:
+        hit = decoded_image_cache.get(image_key)
+        if hit is not None:
+            return hit
+    img_rgb, was_resized = decode_image_bytes(raw_bytes)
+    if image_key:
+        decoded_image_cache.set(image_key, img_rgb, was_resized)
+    return img_rgb, was_resized
 
 
 def _fetch_image_cached(image_url: str, referer: Optional[str] = None) -> bytes:
@@ -228,6 +386,12 @@ def _serialize_bubble_for_client(b: TextBubble, img_w: int, img_h: int) -> Dict[
         "stroke_color": b.stroke_color,
         "is_complex_bg": b.is_complex_bg,
         "bubble_kind": b.bubble_kind,
+        "bubble_shape": b.bubble_shape,
+        "tone": b.tone,
+        "bg_mode": b.bg_mode,
+        "angle_deg": b.angle_deg,
+        "shadow_color": b.shadow_color,
+        "gradient_bottom_color": b.gradient_bottom_color,
         "is_bold": b.is_bold,
         "font_weight": b.font_weight,
         "is_uppercase": b.is_uppercase,
@@ -255,6 +419,12 @@ def _serialize_scan_bubble(b: TextBubble) -> Dict[str, Any]:
         "stroke_color": b.stroke_color,
         "is_complex_bg": bool(b.is_complex_bg),
         "bubble_kind": b.bubble_kind,
+        "bubble_shape": b.bubble_shape,
+        "tone": b.tone,
+        "bg_mode": b.bg_mode,
+        "angle_deg": round(float(b.angle_deg), 1),
+        "shadow_color": b.shadow_color,
+        "gradient_bottom_color": b.gradient_bottom_color,
         "is_bold": bool(b.is_bold),
         "font_weight": int(b.font_weight),
         "is_uppercase": bool(b.is_uppercase),
@@ -265,6 +435,8 @@ def _serialize_scan_bubble(b: TextBubble) -> Dict[str, Any]:
         "avg_line_h": round(float(b.avg_line_h), 2),
         "font_scale": round(float(b.font_scale), 3),
         "parent_bubble_box": [int(v) for v in b.parent_bubble_box] if b.parent_bubble_box else None,
+        "full_bubble_box": [int(v) for v in b.full_bubble_box] if b.full_bubble_box else None,
+        "is_partitioned_lobe": bool(b.is_partitioned_lobe),
         "parent_text_box": [int(v) for v in b.parent_text_box] if b.parent_text_box else None,
         "lines": [
             {
@@ -297,6 +469,7 @@ def _deserialize_scan_bubble(d: Dict[str, Any]) -> TextBubble:
         for ln in (d.get("lines") or [])
     ]
     pb = d.get("parent_bubble_box")
+    fb = d.get("full_bubble_box")
     pt = d.get("parent_text_box")
     return TextBubble(
         id=int(d.get("id", 0)),
@@ -311,6 +484,12 @@ def _deserialize_scan_bubble(d: Dict[str, Any]) -> TextBubble:
         stroke_color=d.get("stroke_color"),
         is_complex_bg=bool(d.get("is_complex_bg", False)),
         bubble_kind=str(d.get("bubble_kind") or "bubble"),
+        bubble_shape=str(d.get("bubble_shape") or "round"),
+        tone=str(d.get("tone") or "dialogue"),
+        bg_mode=str(d.get("bg_mode") or ("complex" if d.get("is_complex_bg") else "solid")),
+        angle_deg=float(d.get("angle_deg") or 0.0),
+        shadow_color=d.get("shadow_color"),
+        gradient_bottom_color=d.get("gradient_bottom_color"),
         is_bold=bool(d.get("is_bold", False)),
         font_weight=int(d.get("font_weight", 700)),
         is_uppercase=bool(d.get("is_uppercase", False)),
@@ -321,9 +500,30 @@ def _deserialize_scan_bubble(d: Dict[str, Any]) -> TextBubble:
         avg_line_h=float(d.get("avg_line_h", 24.0)),
         font_scale=float(d.get("font_scale", 1.0)),
         parent_bubble_box=(int(pb[0]), int(pb[1]), int(pb[2]), int(pb[3])) if pb and len(pb) == 4 else None,
+        full_bubble_box=(int(fb[0]), int(fb[1]), int(fb[2]), int(fb[3])) if fb and len(fb) == 4 else None,
+        is_partitioned_lobe=bool(d.get("is_partitioned_lobe", False)),
         parent_text_box=(int(pt[0]), int(pt[1]), int(pt[2]), int(pt[3])) if pt and len(pt) == 4 else None,
         lines=lines,
     )
+
+
+_LIBC = None
+if os.name == "posix":
+    try:
+        _LIBC = ctypes.CDLL("libc.so.6")
+    except Exception:
+        _LIBC = None
+
+
+def _trim_process_memory() -> None:
+    """Release freed OpenCV/ONNX/PIL buffers back to Linux OS (prevents glibc arena hoarding on 2 GB VPS!)."""
+    if IS_LOW_MEM:
+        gc.collect()
+        if _LIBC is not None:
+            try:
+                _LIBC.malloc_trim(0)
+            except Exception:
+                pass
 
 
 def _scan_page_bytes(
@@ -331,18 +531,25 @@ def _scan_page_bytes(
     source_lang: str = "auto",
     chapter_title: Optional[str] = None,
     skip_free_text: bool = False,
+    image_key: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Pass 1: Detect bubbles, run OCR, extract visual styles & filter noise — returns compact JSON (no image)."""
+    t0 = time.perf_counter()
     with _INFERENCE_SEMAPHORE:
-        img_rgb, _ = decode_image_bytes(raw_bytes)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
+        img_rgb, _ = _decode_cached(raw_bytes, image_key)
         img_h, img_w = img_rgb.shape[:2]
 
-        comic_regions = detect_comic_regions(img_rgb)
+        comic_regions = detect_comic_regions(img_rgb, cancel_event=cancel_event)
         if comic_regions is not None:
-            ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang)
+            ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang, cancel_event=cancel_event)
         else:
-            ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang)
+            ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang, cancel_event=cancel_event)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
         raw_bubbles = group_lines_into_bubbles(img_rgb, ocr_lines, comic_regions=comic_regions)
         bubbles, skipped_reason = filter_bubbles_for_quality(
             raw_bubbles,
@@ -356,9 +563,9 @@ def _scan_page_bytes(
         scan_bubbles = [_serialize_scan_bubble(b) for b in bubbles]
 
         del img_rgb
-        if IS_LOW_MEM and img_h > 5000:
-            gc.collect()
+        _trim_process_memory()
 
+    logger.info("scan-page done in %.2fs (%dx%d, bubbles=%d)", time.perf_counter() - t0, img_w, img_h, len(scan_bubbles))
     return {
         "width": img_w,
         "height": img_h,
@@ -373,8 +580,12 @@ def _render_page_bytes(
     bubble_dicts: List[Dict[str, Any]],
     target_lang: str = "fr",
     detected_lang: str = "en",
+    image_key: Optional[str] = None,
+    omit_duplicate_original: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Pass 3: Erase VO & typeset pre-translated bubbles onto the page without re-running RT-DETR or OCR."""
+    t0 = time.perf_counter()
     bubbles = [_deserialize_scan_bubble(b) for b in bubble_dicts]
 
     if not bubbles:
@@ -388,24 +599,35 @@ def _render_page_bytes(
                 "bubbles_count": 0,
                 "rendered_on_image": True,
                 "bubbles": [],
-                "original_image": orig_uri,
+                "original_image": "" if omit_duplicate_original else orig_uri,
                 "translated_image": orig_uri,
             }
 
     with _INFERENCE_SEMAPHORE:
-        img_rgb, was_resized = decode_image_bytes(raw_bytes)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
+        img_rgb, _ = _decode_cached(raw_bytes, image_key)
         img_h, img_w = img_rgb.shape[:2]
 
         cleaned_rgb = clean_bubbles_inpaint(img_rgb, bubbles) if bubbles else img_rgb
-        typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles) if bubbles else cleaned_rgb
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
+        typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles, target_lang=target_lang) if bubbles else cleaned_rgb
 
         serialized_bubbles = [_serialize_bubble_for_client(b, img_w, img_h) for b in bubbles]
-        orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=86)
-        translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
+        # Reuse raw downloaded bytes directly for VO toggle (0ms re-encode even when width > 1120px; CSS scales width 100%)
+        raw_uri = raw_bytes_to_data_uri(raw_bytes)
+        if not serialized_bubbles:
+            translated_uri = raw_uri or encode_image_data_uri(img_rgb, quality=86)
+            orig_uri = "" if omit_duplicate_original else translated_uri
+        else:
+            orig_uri = raw_uri or encode_image_data_uri(img_rgb, quality=86)
+            translated_uri = encode_image_data_uri(typeset_rgb, quality=86)
 
         del img_rgb, cleaned_rgb, typeset_rgb
-        if IS_LOW_MEM and img_h > 5000:
-            gc.collect()
+        _trim_process_memory()
+
+    logger.info("render-page done in %.2fs (%dx%d, bubbles=%d)", time.perf_counter() - t0, img_w, img_h, len(serialized_bubbles))
 
     return {
         "width": img_w,
@@ -429,6 +651,7 @@ def _process_page_bytes(
     chapter_session_id: Optional[str] = None,
     series_synopsis: Optional[str] = None,
     series_genres: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Run full manga pipeline on a single page purely in RAM."""
     digest = hashlib.sha256(raw_bytes).hexdigest()
@@ -439,17 +662,22 @@ def _process_page_bytes(
         return cached
 
     with _INFERENCE_SEMAPHORE:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
         img_rgb, was_resized = decode_image_bytes(raw_bytes)
         img_h, img_w = img_rgb.shape[:2]
 
         # 1. Dedicated manga/webtoon bubble + free-text detector (RT-DETR ONNX)
-        comic_regions = detect_comic_regions(img_rgb)
+        comic_regions = detect_comic_regions(img_rgb, cancel_event=cancel_event)
 
         # 2. Native-resolution OCR directly on RT-DETR bubble crops + empty dark-panel narration fallback
         if comic_regions is not None:
-            ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang)
+            ocr_lines = detect_ocr_lines_in_regions(img_rgb, comic_regions, lang_hint=source_lang, cancel_event=cancel_event)
         else:
-            ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang)
+            ocr_lines = detect_ocr_lines(img_rgb, lang_hint=source_lang, cancel_event=cancel_event)
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Client disconnected")
 
         # 3. Group OCR lines into comic bubbles guided by RT-DETR regions
         raw_bubbles = group_lines_into_bubbles(img_rgb, ocr_lines, comic_regions=comic_regions)
@@ -483,48 +711,16 @@ def _process_page_bytes(
         cleaned_rgb = clean_bubbles_inpaint(img_rgb, bubbles) if bubbles else img_rgb
 
         # 6. Render translated text DIRECTLY into the real bubble shape (oval/diamond wrap, TTF fonts, glow)
-        typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles) if bubbles else cleaned_rgb
+        typeset_rgb = render_translated_bubbles_onto_image(cleaned_rgb, bubbles, target_lang=target_lang) if bubbles else cleaned_rgb
 
-        serialized_bubbles: List[Dict[str, Any]] = []
-        for b in bubbles:
-            serialized_bubbles.append(
-                {
-                    "id": b.id,
-                    "x": b.x,
-                    "y": b.y,
-                    "w": b.w,
-                    "h": b.h,
-                    # Percentage coordinates for crisp responsive HTML/CSS bubble overlay
-                    "x_pct": round((b.x / img_w) * 100, 3),
-                    "y_pct": round((b.y / img_h) * 100, 3),
-                    "w_pct": round((b.w / img_w) * 100, 3),
-                    "h_pct": round((b.h / img_h) * 100, 3),
-                    "original_text": b.original_text,
-                    "translated_text": b.translated_text or b.original_text,
-                    "text_color": b.text_color,
-                    "bg_color": b.bg_color,
-                    "stroke_color": b.stroke_color,
-                    "is_complex_bg": b.is_complex_bg,
-                    "bubble_kind": b.bubble_kind,
-                    "is_bold": b.is_bold,
-                    "font_weight": b.font_weight,
-                    "is_uppercase": b.is_uppercase,
-                    "is_italic": b.is_italic,
-                    "is_shouting": b.is_shouting,
-                    "is_vertical": b.is_vertical,
-                    "align": b.align,
-                    "avg_line_h_pct": round((b.avg_line_h / img_h) * 100, 4),
-                    "font_scale": b.font_scale,
-                }
-            )
+        serialized_bubbles = [_serialize_bubble_for_client(b, img_w, img_h) for b in bubbles]
 
         # Reuse original bytes directly (zero re-encoding cost!) whenever image wasn't resized
         orig_uri = (None if was_resized else raw_bytes_to_data_uri(raw_bytes)) or encode_image_data_uri(img_rgb, quality=86)
         translated_uri = orig_uri if not serialized_bubbles else encode_image_data_uri(typeset_rgb, quality=86)
 
         del img_rgb, cleaned_rgb, typeset_rgb
-        if IS_LOW_MEM and img_h > 5000:
-            gc.collect()
+        _trim_process_memory()
 
     payload = {
         "width": img_w,
@@ -561,6 +757,7 @@ def health():
         "inpainter": "lama-onnx" if lama_ready else "opencv",
         "translator_backend": backend_label,
         "groq_configured": groq_configured,
+        "auth_enabled": is_auth_required(),
         "json_cache": shared_json_cache.stats(),
         "supported_languages": SUPPORTED_LANGUAGES,
         "permanent_storage": False,
@@ -585,9 +782,22 @@ async def api_extract(req: ExtractRequest):
         "chapter_number": chapter.chapter_number,
         "next_chapter_url": chapter.next_chapter_url,
         "prev_chapter_url": chapter.prev_chapter_url,
+        "series_title_hint": chapter.series_title_hint,
+        "series_page_url": chapter.series_page_url,
         "pages_count": len(chapter.pages),
         "pages": [asdict(p) for p in chapter.pages],
     }
+
+
+@app.post("/api/extract-series-meta")
+async def api_extract_series_meta(req: ExtractRequest):
+    try:
+        return await asyncio.to_thread(extract_series_metadata_from_url, req.url)
+    except ExtractionError as exc:
+        raise HTTPException(
+            status_code=422 if not exc.blocked else 403,
+            detail={"message": str(exc), "blocked": exc.blocked},
+        ) from exc
 
 
 @app.post("/api/translate-page")
@@ -634,8 +844,9 @@ async def api_translate_page(
         skip_free = skip_free_text
 
     try:
-        # Run CPU-heavy ONNX pipeline off the main event loop so /health and requests never freeze!
-        return await asyncio.to_thread(
+        # Run CPU-heavy ONNX pipeline off the main event loop & abort immediately if client disconnects!
+        return await _run_cancellable_inference(
+            request,
             _process_page_bytes,
             raw_bytes,
             src_lang,
@@ -646,13 +857,15 @@ async def api_translate_page(
             s_synopsis,
             s_genres,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Page translation error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors du traitement de la planche : {exc}"}) from exc
 
 
 @app.post("/api/scan-page")
-async def api_scan_page(req: ScanPageRequest):
+async def api_scan_page(req: ScanPageRequest, request: Request):
     """
     Pass 1: Detect bubbles, run OCR, and return compact style+text metadata (no image returned).
     If a shared JSON translation cache hit exists for (image_url, source_lang, target_lang, skip_free_text),
@@ -669,22 +882,29 @@ async def api_scan_page(req: ScanPageRequest):
                 "already_translated": True,
             }
 
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={"message": "Client disconnected."})
+
     try:
         raw_bytes = await asyncio.to_thread(_fetch_image_cached, req.image_url, req.referer)
     except ExtractionError as exc:
         raise HTTPException(status_code=422, detail={"message": str(exc)}) from exc
 
     try:
-        res = await asyncio.to_thread(
+        res = await _run_cancellable_inference(
+            request,
             _scan_page_bytes,
             raw_bytes,
             req.source_lang,
             req.chapter_title,
             req.skip_free_text,
+            req.image_url,
         )
         res["cache_hit"] = False
         res["already_translated"] = False
         return res
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Page scan error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors de l'analyse de la planche : {exc}"}) from exc
@@ -694,6 +914,7 @@ async def api_scan_page(req: ScanPageRequest):
 async def api_translate_chapter(req: TranslateChapterRequest):
     """Pass 2: Translate ALL bubbles of a chapter in 1 contextual Groq LLM request (auto-fallback to Google Translate)."""
     try:
+        styles_out: List[Optional[str]] = []
         detected_lang, translations, engine = await asyncio.to_thread(
             translate_chapter_bubbles,
             req.texts,
@@ -704,12 +925,14 @@ async def api_translate_chapter(req: TranslateChapterRequest):
             req.series_synopsis,
             req.series_genres,
             req.previous_context,
+            styles_out,
         )
         return {
             "detected_lang": detected_lang,
             "target_lang": req.target_lang,
             "engine": engine,
             "translations": translations,
+            "styles": styles_out if len(styles_out) == len(translations) else [None] * len(translations),
         }
     except Exception as exc:
         logger.exception("Chapter translation error")
@@ -717,20 +940,47 @@ async def api_translate_chapter(req: TranslateChapterRequest):
 
 
 @app.post("/api/render-page")
-async def api_render_page(req: RenderPageRequest):
+async def api_render_page(req: RenderPageRequest, request: Request):
     """Pass 3: Erase original text & render pre-translated bubbles onto the page without re-running OCR."""
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={"message": "Client disconnected."})
+
     try:
         raw_bytes = await asyncio.to_thread(_fetch_image_cached, req.image_url, req.referer)
     except ExtractionError as exc:
         raise HTTPException(status_code=422, detail={"message": str(exc)}) from exc
 
+    # Fast path for 0-bubble pages (banners, full-page splash art): skip inference semaphore completely!
+    if not req.bubbles:
+        orig_uri = raw_bytes_to_data_uri(raw_bytes)
+        if orig_uri:
+            if req.save_cache and req.image_url and req.target_lang:
+                cache_entry = {"width": 0, "height": 0, "detected_lang": req.detected_lang, "bubbles_count": 0, "bubbles": []}
+                shared_json_cache.set(req.image_url, req.source_lang, req.target_lang, req.skip_free_text, cache_entry)
+                if req.source_lang != "auto":
+                    shared_json_cache.set(req.image_url, "auto", req.target_lang, req.skip_free_text, cache_entry)
+            return {
+                "width": 0,
+                "height": 0,
+                "detected_lang": req.detected_lang,
+                "target_lang": req.target_lang,
+                "bubbles_count": 0,
+                "rendered_on_image": True,
+                "bubbles": [],
+                "original_image": "" if req.omit_duplicate_original else orig_uri,
+                "translated_image": orig_uri,
+            }
+
     try:
-        rendered = await asyncio.to_thread(
+        rendered = await _run_cancellable_inference(
+            request,
             _render_page_bytes,
             raw_bytes,
             req.bubbles,
             req.target_lang,
             req.detected_lang,
+            req.image_url,
+            req.omit_duplicate_original,
         )
         # Persist ONLY compact bubble metadata + translated text (~1.5 KB compressed, ZERO image bytes!)
         if req.save_cache and req.image_url and req.target_lang:
@@ -745,6 +995,8 @@ async def api_render_page(req: RenderPageRequest):
             if req.source_lang != "auto":
                 shared_json_cache.set(req.image_url, "auto", req.target_lang, req.skip_free_text, cache_entry)
         return rendered
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Page render error")
         raise HTTPException(status_code=500, detail={"message": f"Erreur lors du rendu de la planche : {exc}"}) from exc

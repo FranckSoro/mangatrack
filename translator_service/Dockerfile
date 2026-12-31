@@ -22,10 +22,10 @@ ENV ONNX_INTER_THREADS=1
 ENV ONNX_MEM_ARENA=true
 ENV RAW_IMAGE_CACHE_MB=128
 
-# Compatible with Hugging Face Spaces non-root runtime (uid 1000) & pre-bake ONNX models for fast wake-ups
+# Compatible with Hugging Face Spaces non-root runtime (uid 1000) & pre-bake ONNX models (RT-DETR, LaMa, PP-OCRv6) for fast wake-ups
 RUN mkdir -p /app/translator_service/models /tmp/rapidocr && \
     chmod -R 777 /app/translator_service/models /tmp/rapidocr && \
-    python -c "from translator_service.bubble_detector import _ensure_detector_file; from translator_service.lama_inpainter import _ensure_model_file; from translator_service.ocr_engine import get_ocr_engine; _ensure_detector_file(); _ensure_model_file(); get_ocr_engine('en')" && \
+    python -c "from translator_service.bubble_detector import _ensure_detector_file; from translator_service.lama_inpainter import _ensure_model_file; from translator_service.ocr_engine import get_ocr_engine; _ensure_detector_file(); _ensure_model_file(); get_ocr_engine('default')" && \
     chmod -R 777 /app/translator_service/models /tmp/rapidocr
 
 EXPOSE 7860
