@@ -377,6 +377,66 @@ class ImagePipelineAndCacheTests(unittest.TestCase):
         self.assertIsNotNone(cached_hit)
         self.assertFalse(cached_hit[0].flags.writeable)
 
+        # Eviction regression test: inserting multiple images exceeding max_bytes must evict cleanly without ValueError
+        evict_cache = EphemeralDecodedImageCache(max_bytes=decoded.nbytes * 2, ttl_seconds=60)
+        for idx in range(5):
+            evict_cache.set(f"https://cdn.example/evict_{idx}.webp", decoded.copy(), was_resized)
+        self.assertIsNotNone(evict_cache.get("https://cdn.example/evict_4.webp"))
+        self.assertIsNone(evict_cache.get("https://cdn.example/evict_0.webp"))
+
+    def test_shared_json_cache_rejects_empty_translations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "cache_empty.sqlite3")
+            cache = SharedJsonTranslationCache(db_path=db_path, ttl_seconds=3600, max_entries=100)
+            poisoned = {
+                "width": 900,
+                "height": 2000,
+                "detected_lang": "en",
+                "bubbles_count": 1,
+                "bubbles": [{"id": 1, "original_text": "WHOA! THE WATER...!", "translated_text": ""}],
+            }
+            cache.set("https://cdn.example/ch105/07.webp", "en", "fr", False, poisoned)
+            self.assertIsNone(cache.get("https://cdn.example/ch105/07.webp", "en", "fr", False))
+            cache.close()
+
+    def test_radiant_golden_bubble_classified_as_emotion_and_uses_distinct_fonts(self):
+        from translator_service.style_and_inpaint import _classify_bubble_shape
+
+        # Create a golden starburst bubble with white core + saturated warm gold outer rays
+        roi = np.full((300, 300, 3), (255, 252, 245), dtype=np.uint8)
+        pts = []
+        for k in range(36):
+            ang = (k / 36.0) * 2.0 * np.pi
+            r = 128 if (k % 2 == 0) else 88
+            pts.append([int(150 + r * np.cos(ang)), int(150 + r * np.sin(ang))])
+        cv2.fillPoly(roi, [np.array(pts, dtype=np.int32)], (215, 185, 110))
+        core_mask = np.zeros((300, 300), dtype=np.uint8)
+        cv2.circle(core_mask, (150, 150), 76, 255, thickness=-1)
+        # Add slight spiky indentations to core_mask so solidity < 0.91
+        for k in range(18):
+            ang = (k / 18.0) * 2.0 * np.pi
+            px, py = int(150 + 76 * np.cos(ang)), int(150 + 76 * np.sin(ang))
+            cv2.circle(core_mask, (px, py), 14, 0, thickness=-1)
+        roi[core_mask > 0] = (255, 255, 255)
+
+        shape = _classify_bubble_shape(core_mask, "bubble", roi_orig=roi)
+        self.assertEqual(shape, "radiant")
+
+        # Verify distinct font roles across bubble types
+        f_dialog = _pick_font_path(TextBubble(id=1, x=0, y=0, w=200, h=100, original_text="Hello", tone="dialogue"), "fr")
+        f_emotion = _pick_font_path(TextBubble(id=2, x=0, y=0, w=200, h=100, original_text="Amazing!", bubble_shape="radiant", tone="emotion"), "fr")
+        f_thought = _pick_font_path(TextBubble(id=3, x=0, y=0, w=200, h=100, original_text="Hmm...", bubble_shape="cloud", tone="thought"), "fr")
+        f_narr = _pick_font_path(TextBubble(id=4, x=0, y=0, w=200, h=100, original_text="Later...", bubble_shape="rect", tone="narration"), "fr")
+        f_shout = _pick_font_path(TextBubble(id=5, x=0, y=0, w=200, h=100, original_text="STOP!!", bubble_shape="spiky", tone="shout", is_shouting=True), "fr")
+        f_whisper = _pick_font_path(TextBubble(id=6, x=0, y=0, w=200, h=100, original_text="psst", tone="whisper"), "fr")
+
+        self.assertEqual(f_dialog.name, "ComicNeue-Bold.ttf")
+        self.assertEqual(f_emotion.name, "BalsamiqSans-BoldItalic.ttf")
+        self.assertEqual(f_thought.name, "ComicNeue-BoldItalic.ttf")
+        self.assertEqual(f_narr.name, "BarlowSemiCondensed-Bold.ttf")
+        self.assertEqual(f_shout.name, "BarlowSemiCondensed-ExtraBold.ttf")
+        self.assertEqual(f_whisper.name, "PatrickHand-Regular.ttf")
+
     def test_nms_prunes_nested_subboxes_and_duplicate_text_free(self):
         from translator_service.bubble_detector import ComicRegion, _nms_regions
 

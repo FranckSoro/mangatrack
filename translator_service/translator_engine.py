@@ -510,16 +510,41 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
     }
 
     client = _get_translator_http_client()
-    # Attempt 1: Contextual paragraph batching in chunks of up to 20 bubbles
-    # (keeps scene dialogues coherent even on full 100-bubble chapter fallbacks!)
+
+    def _extract_t_item(item: object) -> str:
+        if isinstance(item, list) and item:
+            return str(item[0] or "").strip()
+        return str(item or "").strip()
+
+    def _translate_single_t(single_text: str) -> str:
+        clean_one = re.sub(r"\n+", " ", single_text).strip()
+        if not clean_one:
+            return ""
+        r_one = client.post(
+            "https://translate.googleapis.com/translate_a/t",
+            params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
+            data={"q": [clean_one]},
+            headers=headers,
+            timeout=20.0,
+        )
+        r_one.raise_for_status()
+        d_one = r_one.json()
+        if isinstance(d_one, list) and d_one:
+            return _extract_t_item(d_one[0])
+        if isinstance(d_one, str):
+            return d_one.strip()
+        return ""
+
+    # Attempt 1: Contextual paragraph batching in chunks of up to 12 bubbles
+    # (keeps scene dialogues coherent while staying well below Google's payload/paragraph-merge limits)
     if len(texts) >= 2:
         all_ctx_parts: List[str] = []
         ctx_ok = True
-        for i in range(0, len(texts), 20):
-            chunk = texts[i : i + 20]
+        for i in range(0, len(texts), 12):
+            chunk = texts[i : i + 12]
             clean_inputs = [re.sub(r"\n+", " ", t).strip() for t in chunk]
             joined = "\n\n".join(clean_inputs)
-            if len(joined) > 4200:
+            if len(joined) > 3200:
                 ctx_ok = False
                 break
             try:
@@ -534,12 +559,11 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
                 data = resp.json()
                 raw_out = ""
                 if isinstance(data, list) and data:
-                    item = data[0]
-                    raw_out = item[0] if isinstance(item, list) and item else str(item)
+                    raw_out = _extract_t_item(data[0])
                 elif isinstance(data, str):
                     raw_out = data
                 parts = [p.strip() for p in re.split(r"\n\s*\n", raw_out.strip()) if p.strip()]
-                if len(parts) == len(chunk):
+                if len(parts) == len(chunk) and all(parts):
                     all_ctx_parts.extend(parts)
                 else:
                     ctx_ok = False
@@ -551,11 +575,11 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
         if ctx_ok and len(all_ctx_parts) == len(texts):
             return all_ctx_parts
 
-    # Fallback: exact 1-to-1 multi-q batch
+    # Fallback: reliable small multi-q batches (Google translate_a/t silently returns "" past ~3 q params!)
     results: List[str] = []
-    chunk_size = 25
+    chunk_size = 3
     for i in range(0, len(texts), chunk_size):
-        chunk = texts[i : i + chunk_size]
+        chunk = [re.sub(r"\n+", " ", t).strip() for t in texts[i : i + chunk_size]]
         resp = client.post(
             "https://translate.googleapis.com/translate_a/t",
             params={"client": "dict-chrome-ex", "sl": src, "tl": tgt},
@@ -565,13 +589,14 @@ def _translate_via_google_t_batch(texts: List[str], source_lang: str, target_lan
         )
         resp.raise_for_status()
         data = resp.json()
-        # When sl='auto', each item may be [translated_text, detected_lang]; otherwise string
         if isinstance(data, list) and len(data) == len(chunk):
-            for item in data:
-                if isinstance(item, list) and item:
-                    results.append(str(item[0]).strip())
-                else:
-                    results.append(str(item).strip())
+            for src_item, raw_item in zip(chunk, data):
+                tr_item = _extract_t_item(raw_item)
+                if not tr_item and src_item:
+                    tr_item = _translate_single_t(src_item)
+                if not tr_item and src_item:
+                    raise RuntimeError("Empty translation returned by translate_a/t.")
+                results.append(tr_item)
         else:
             raise RuntimeError(f"Unexpected translate_a/t batch payload length: {len(data)}")
     return results
@@ -690,7 +715,7 @@ def _parse_groq_translations(
     return None
 
 
-_VALID_TONE_TAGS = {"dialogue", "thought", "shout", "narration", "whisper", "system"}
+_VALID_TONE_TAGS = {"dialogue", "thought", "emotion", "shout", "narration", "whisper", "system"}
 
 
 def _parse_groq_styles(parsed: object, expected_count: int) -> Optional[List[Optional[str]]]:
@@ -782,13 +807,13 @@ def _translate_via_groq(
             f"6. Réponds UNIQUEMENT en JSON strict : "
             f"{{\"translations\": {{\"1\": \"...\", \"2\": \"...\", ...}}, \"styles\": {{\"1\": \"dialogue\", ...}}}} "
             f"avec TOUTES les clés de \"1\" à \"{len(texts)}\", sans sauter ni fusionner aucun numéro. "
-            "Dans \"styles\", indique uniquement le ton si pertinent parmi : dialogue, thought, shout, narration, whisper, system."
+            "Dans \"styles\", indique uniquement le ton si pertinent parmi : dialogue, thought, emotion, shout, narration, whisper, system."
         )
     else:
         json_rule = (
             f"6. Réponds UNIQUEMENT en JSON strict : "
             f"{{\"translations\": [...], \"styles\": [...]}} "
-            f"avec EXACTEMENT {len(texts)} chaînes dans le même ordre (valeurs de styles : dialogue, thought, shout, narration, whisper, system)."
+            f"avec EXACTEMENT {len(texts)} chaînes dans le même ordre (valeurs de styles : dialogue, thought, emotion, shout, narration, whisper, system)."
         )
 
     scope_label = "du chapitre complet" if full_chapter_mode else "de la planche"

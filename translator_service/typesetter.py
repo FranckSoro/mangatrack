@@ -24,11 +24,13 @@ from .font_manager import (
     FONTS_DIR,
     _TYPESET_CHAR_MAP,
     _find_cjk_fallback_font,
+    _font_cap_metrics_ratio,
     _get_hyphenator,
     _hex_to_rgb,
     _is_saturated_color,
     _load_font,
     _load_font_cached,
+    _measure_cap_metrics,
     _measure_text,
     _measure_width,
     _pick_font_path,
@@ -43,7 +45,7 @@ def _compute_bubble_interior(
     cleaned_rgb: np.ndarray,
     bubble: TextBubble,
     num_slices: int = 13,
-) -> Optional[Tuple[int, int, List[Tuple[int, int]], bool]]:
+) -> Optional[Tuple[int, int, List[Tuple[int, int]], bool, int]]:
     """
     Compute the real interior horizontal spans of ANY speech bubble (white, parchment, gradient,
     spiky, curved, or solid dark horror!) directly from the cleaned image using CIELAB interior mask
@@ -124,16 +126,22 @@ def _compute_bubble_interior(
     shape = (getattr(bubble, "bubble_shape", None) or "round").lower()
     is_rectangular = (shape == "rect")
 
-    # For spiky shout bubbles, trim only the sharp outer tips (0.12*R instead of 0.24*R so we never
-    # waste half of a spacious starburst/thought bubble!)
-    if shape == "spiky":
-        usable_mask = (dist_map >= max(3.0, max_dist * 0.12)).astype(np.uint8) * 255
+    # For spiky / radiant / cloud bubbles, trim outer spikes/rays generously (0.20*R) so text sits
+    # dead-center inside the calm clear white core and NEVER touches jagged/golden tips!
+    if shape in ("spiky", "radiant"):
+        usable_mask = (dist_map >= max(4.0, max_dist * 0.20)).astype(np.uint8) * 255
+        if cv2.countNonZero(usable_mask) < 120:
+            usable_mask = (dist_map >= max(3.0, max_dist * 0.12)).astype(np.uint8) * 255
+        if cv2.countNonZero(usable_mask) < 120:
+            usable_mask = interior_mask
+    elif shape == "cloud":
+        usable_mask = (dist_map >= max(3.0, max_dist * 0.14)).astype(np.uint8) * 255
         if cv2.countNonZero(usable_mask) < 120:
             usable_mask = interior_mask
     elif is_rectangular:
         usable_mask = interior_mask
     else:
-        usable_mask = (dist_map >= max(2.0, max_dist * 0.05)).astype(np.uint8) * 255
+        usable_mask = (dist_map >= max(3.0, max_dist * 0.08)).astype(np.uint8) * 255
         if cv2.countNonZero(usable_mask) < 120:
             usable_mask = interior_mask
 
@@ -175,20 +183,28 @@ def _compute_bubble_interior(
                     top_y = est_top
                     translucent_top_ext = True
 
-    interior_h = max(bubble.h, bot_y - top_y)
+    interior_h = bot_y - top_y
+    # Invariant 1: a true bubble interior MUST actually cover the original text's vertical range
+    # and cannot be shorter than the original text block itself (rejects tiny top/side fragments
+    # trapped between speedlines inside textured or semi-transparent bubbles!).
+    v_overlap = max(0, min(bot_y, bubble.y + bubble.h) - max(top_y, bubble.y))
+    if interior_h < int(bubble.h * 0.82) or v_overlap < int(bubble.h * 0.65):
+        return None
 
-    # Clean vertical padding proportional to bubble shape
+    interior_h = max(bubble.h, interior_h)
+
+    # Balanced vertical breathing room (clean margin without shrinking medium bubbles unnecessarily)
     if is_rectangular:
-        v_margin = max(10, min(24, int(interior_h * 0.08)))
-    elif shape == "spiky":
-        v_margin = max(12, min(26, int(interior_h * 0.09)))
+        v_margin = max(10, min(26, int(interior_h * 0.10)))
+    elif shape in ("spiky", "radiant", "cloud"):
+        v_margin = max(14, min(36, int(interior_h * 0.13)))
     else:
-        v_margin = max(10, min(28, int(interior_h * 0.085)))
+        v_margin = max(12, min(32, int(interior_h * 0.115)))
 
     avail_y1 = top_y + v_margin
     avail_y2 = bot_y - v_margin
-    if avail_y2 - avail_y1 < max(24, int(bubble.h * 0.65)):
-        avail_y1, avail_y2 = top_y + 4, bot_y - 4
+    if avail_y2 - avail_y1 < max(28, int(bubble.h * 0.65)):
+        avail_y1, avail_y2 = top_y + 6, bot_y - 6
 
     # Find optical center X: for partitioned double-bubble lobes, stay strictly anchored near
     # the lobe's own text center so lines NEVER drift sideways into the open neck!
@@ -256,19 +272,47 @@ def _compute_bubble_interior(
             abs_lx, abs_rx = s
         raw_w = max(1, abs_rx - abs_lx)
         if is_rectangular:
-            safe_margin = max(10, min(26, int(raw_w * 0.06)))
-        elif shape == "spiky":
-            safe_margin = max(12, min(24, int(raw_w * 0.07)))
+            safe_margin = max(12, min(26, int(raw_w * 0.085)))
+        elif shape in ("spiky", "radiant", "cloud"):
+            safe_margin = max(16, min(36, int(raw_w * 0.125)))
         else:
-            safe_margin = max(12, min(26, int(raw_w * 0.075)))
+            safe_margin = max(14, min(32, int(raw_w * 0.11)))
 
         left_x = abs_lx + safe_margin
         right_x = abs_rx - safe_margin
+        if right_x - left_x < 32:
+            shrink = max(4, min(10, raw_w // 10))
+            left_x = abs_lx + shrink
+            right_x = abs_rx - shrink
         if right_x - left_x < 28:
             left_x, right_x = max(px1 + 4, bubble.x + 2), min(px2 - 4, bubble.x + bubble.w - 2)
         spans.append((left_x, right_x))
 
-    return avail_y1, avail_y2, spans, is_rectangular
+    # Invariant 2: core horizontal width MUST be at least ~75% of the original text width
+    # (rejects narrow vertical strips trapped between speedlines inside huge starburst bubbles!).
+    lo_c = len(spans) // 4
+    hi_c = max(lo_c + 1, len(spans) - lo_c)
+    core_spans = spans[lo_c:hi_c]
+    core_widths_check = [r - l for (l, r) in core_spans] if core_spans else [r - l for (l, r) in spans]
+    if core_widths_check and float(np.median(core_widths_check)) < max(36.0, bubble.w * 0.72):
+        return None
+
+    # Single unified optical center axis for the entire bubble (prevents jagged zigzag alignment
+    # across asymmetric spikes/rays!): anchor cleanly to core-slice median center, clamped safely inside core.
+    core_centers = [(l + r) / 2.0 for (l, r) in core_spans]
+    med_cx = int(round(float(np.median(core_centers)))) if core_centers else opt_cx
+    core_l_med = int(round(float(np.median([l for (l, _) in core_spans])))) if core_spans else med_left
+    core_r_med = int(round(float(np.median([r for (_, r) in core_spans])))) if core_spans else med_right
+    core_w_med = max(24, core_r_med - core_l_med)
+    # Blend gently toward distance-transform peak only when opt_cx stays inside the central 50% of core width
+    if (core_l_med + core_w_med * 0.25) <= opt_cx <= (core_r_med - core_w_med * 0.25):
+        block_cx = int(round(0.75 * med_cx + 0.25 * opt_cx))
+    else:
+        block_cx = med_cx
+    if is_part and abs(block_cx - text_cx) > max(20, int(bubble.w * 0.22)):
+        block_cx = text_cx
+
+    return avail_y1, avail_y2, spans, is_rectangular, block_cx
 
 
 # Short function words across FR / EN / ES / DE / IT / PT that should NOT dangle at the end of a line
@@ -553,57 +597,96 @@ def _fit_bubble_layout(
     target_lang: str = "fr",
     page_ref_line_h: Optional[float] = None,
     is_emphasized: bool = False,
+    block_cx: Optional[int] = None,
+    tone: str = "dialogue",
+    bubble_kind: str = "bubble",
 ) -> Tuple[ImageFont.FreeTypeFont, List[str], int, int, float]:
     """
-    Binary-search optimal comic font size anchored to original visual cap-height, page-level
-    dialogue harmony, real bubble spans, multilingual pyphen hyphenation, and subtle horizontal
-    micro-condensing (scale_x down to 0.91) when a long translation sits in a tight bubble!
+    Scanlation-grade font-size & balanced-wrapping solver:
+    - Keeps dialogue body font size moderate & harmonious across the entire page (oversized bubbles
+      preserve generous clean margins instead of blowing up text to 60px!)
+    - Checks symmetric left/right clearance around the single unified center axis `block_cx`
+      so every line centers cleanly without ever poking into asymmetric edges or spikes
+    - Uses subtle horizontal micro-condensing (0.91x) only when a long translation sits in a tight bubble
     Returns (font, lines, line_step, start_y, scale_x).
     """
     avail_h = max(box_h, avail_y2 - avail_y1)
     eff_h = max(16, avail_h - 4)
-    line_spacing_mult = 1.22 if is_rectangular else 1.18
+    line_spacing_mult = 1.20 if is_rectangular else 1.18
 
     if spans:
         mid_lo = len(spans) // 4
         mid_hi = max(mid_lo + 1, len(spans) - mid_lo)
-        mid_widths = [r - l for (l, r) in spans[mid_lo:mid_hi]]
+        if block_cx is not None:
+            mid_widths = [
+                max(int((r - l) * 0.78), 2 * min(block_cx - l, r - block_cx))
+                for (l, r) in spans[mid_lo:mid_hi]
+            ]
+        else:
+            mid_widths = [r - l for (l, r) in spans[mid_lo:mid_hi]]
         med_w = max(36, int(np.median(mid_widths)))
         if is_rectangular:
-            eff_w = max(36, int(med_w * 0.94))
+            eff_w = max(36, int(med_w * 0.90))
         else:
             aspect = med_w / max(1.0, float(avail_h))
             eff_w = (
-                max(36, int(med_w * 0.88))
-                if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 45)
-                else max(36, int(med_w * 0.93))
+                max(36, int(med_w * 0.84))
+                if (oval_shape and 0.65 <= aspect <= 1.55 and len(text) <= 55)
+                else max(36, int(med_w * 0.88))
             )
     else:
         med_w = max(36, box_w - 8)
         eff_w = med_w
 
-    # Page-level font-size harmonization + generous bubble space utilization:
-    # Let spacious bubbles (like giant starburst thought bubbles) fill comfortably instead of staying tiny!
-    if is_emphasized:
-        anchor_h = orig_line_h * 1.48
-    elif page_ref_line_h is not None and page_ref_line_h >= 14.0:
-        anchor_h = max(orig_line_h * 1.42, page_ref_line_h * 1.38)
-    else:
-        anchor_h = orig_line_h * 1.42
+    # Cap-height calibrated sizing:
+    # FreeType `font.size` is ~1.4x larger than uppercase cap-height (cap_ratio ~ 0.68-0.73).
+    # Converting `orig_line_h` via `orig_line_h / cap_ratio` preserves true 1:1 original visual size!
+    cap_ratio, _ = _font_cap_metrics_ratio(str(font_path))
+    raw_orig_h = max(14.0, float(orig_line_h or 24.0))
+    equiv_orig_font = raw_orig_h / cap_ratio
+    equiv_page_font = (
+        (max(16.0, min(46.0, float(page_ref_line_h))) / cap_ratio)
+        if (page_ref_line_h is not None and 12.0 <= page_ref_line_h <= 48.0)
+        else None
+    )
 
-    # Short 1-2 word bubbles (e.g. "NON.") should stay balanced (~28-44px), while multi-word
-    # spacious bubbles can comfortably scale up to fill their real interior cavity!
     word_count = len([w for w in text.split(" ") if w])
-    if is_rectangular and min(avail_h, med_w) >= 100:
-        rect_comfort_cap = int(min(avail_h, med_w) * 0.21)
-        max_font = int(min(64, max(22, anchor_h, rect_comfort_cap)))
-    elif oval_shape and min(avail_h, med_w) >= 110:
-        space_mult = 0.18 if word_count <= 2 else 0.22
-        bubble_comfort_cap = int(min(avail_h, med_w) * space_mult)
-        max_font = int(min(64, max(22, anchor_h, bubble_comfort_cap)))
+
+    if bubble_kind == "free_text":
+        # On-panel artwork text (SFX, titles, floating captions): NEVER shrink artificially!
+        # Match original visual height 1:1 (up to 140px).
+        max_font = int(round(max(20.0, min(140.0, equiv_orig_font * 1.03))))
+    elif tone == "whisper":
+        base_f = min(equiv_orig_font * 0.92, equiv_page_font * 0.85) if equiv_page_font else equiv_orig_font * 0.92
+        max_font = int(round(max(20.0, min(34.0, base_f))))
+    elif tone == "shout" or is_emphasized:
+        # Punchy shouts anchored to their real original height
+        base_f = max(equiv_orig_font * 1.00, (equiv_page_font * 1.08) if equiv_page_font else 34.0)
+        max_font = int(round(max(28.0, min(64.0, base_f))))
+    elif is_rectangular or tone == "narration":
+        # Rectangular narration boxes stay crisp, readable, and never smaller than standard dialogue!
+        if equiv_page_font is not None:
+            base_f = max(equiv_orig_font * 0.96, 0.55 * equiv_page_font + 0.45 * equiv_orig_font)
+        else:
+            base_f = equiv_orig_font * 0.98
+        max_font = int(round(max(26.0, min(48.0, base_f))))
     else:
-        max_font = int(min(64, max(22, anchor_h)))
-    min_font = 13
+        # Speech / thought / radiant emotional bubbles:
+        # Respect original size, stay harmonious with the page, AND never leave a short 1-3 word
+        # utterance microscopic inside a huge spacious bubble (e.g. "VOILÀ." in a 580px circle)!
+        if equiv_page_font is not None:
+            base_f = 0.45 * equiv_page_font + 0.55 * equiv_orig_font
+        else:
+            base_f = equiv_orig_font
+        # Comfortable presence inside spacious bubbles without bloating to the border
+        min_dim = min(avail_h, med_w)
+        spacious_floor = 0.0
+        if min_dim >= 150:
+            spacious_floor = min_dim * (0.15 if word_count <= 3 else 0.13)
+        target_f = max(base_f * 0.94, spacious_floor)
+        max_font = int(round(max(26.0, min(54.0, target_f))))
+
+    min_font = 14
 
     def _search_for_scale(scale_x: float) -> Tuple[int, ImageFont.FreeTypeFont, List[str], int, int]:
         scaled_eff_w = int(eff_w / scale_x)
@@ -612,9 +695,9 @@ def _fit_bubble_layout(
         b_lines = _wrap_text_balanced(
             draw, text, b_font, scaled_eff_w, oval_shape=oval_shape, target_lang=target_lang
         )
-        _, b_sh = _measure_text(draw, "ÉgQ", b_font)
-        b_lh = max(14, int(min_font * line_spacing_mult))
-        b_real_h = (len(b_lines) - 1) * b_lh + b_sh
+        _, b_cap_h = _measure_cap_metrics(draw, b_font)
+        b_lh = max(14, int(round(b_cap_h * (1.46 if is_rectangular else 1.44))))
+        b_real_h = (len(b_lines) - 1) * b_lh + b_cap_h
         b_sy = avail_y1 + max(0, (avail_h - b_real_h) // 2)
 
         lo, hi = min_font, max_font
@@ -624,22 +707,29 @@ def _fit_bubble_layout(
             lines = _wrap_text_balanced(
                 draw, text, font, scaled_eff_w, oval_shape=oval_shape, target_lang=target_lang
             )
-            _, sample_h = _measure_text(draw, "ÉgQ", font)
-            line_step = max(int(mid * line_spacing_mult), int(sample_h * 1.12))
-            # Use true ink block height (not N * line_step) so 1-line bubbles like "NON." center dead-middle!
-            real_block_h = (len(lines) - 1) * line_step + sample_h
+            _, cap_h = _measure_cap_metrics(draw, font)
+            # Crisp uniform leading based on actual uppercase cap-height (room for French accents, zero gaps!)
+            line_step = max(int(round(cap_h * (1.46 if is_rectangular else 1.44))), int(mid * 1.04))
+            # True optical ink height (top of first line's caps to bottom of last line's caps) -> dead-center Y!
+            real_block_h = (len(lines) - 1) * line_step + cap_h
             start_y = avail_y1 + max(0, (avail_h - real_block_h) // 2)
 
             fits_oval = True
             if spans and len(lines) > 0:
                 span_h = max(1, avail_y2 - avail_y1)
                 for idx, ln in enumerate(lines):
-                    line_cy = start_y + idx * line_step + 0.5 * sample_h
+                    line_cy = start_y + idx * line_step + 0.5 * cap_h
                     frac = max(0.0, min(0.999, (line_cy - avail_y1) / span_h))
                     s_idx = int(frac * len(spans))
-                    slice_w = max(24, spans[s_idx][1] - spans[s_idx][0])
+                    s_l, s_r = spans[s_idx]
+                    if block_cx is not None:
+                        # Symmetric clearance around unified center axis (with safe floor for slightly lopsided bubbles)
+                        sym_w = 2 * min(block_cx - s_l, s_r - block_cx)
+                        sym_slice_w = max(24, max(int((s_r - s_l) * 0.78), sym_w))
+                    else:
+                        sym_slice_w = max(24, s_r - s_l)
                     lw = _measure_width(draw, ln, font)
-                    if (lw * scale_x) > slice_w * 0.96:
+                    if (lw * scale_x) > sym_slice_w * 0.92:
                         fits_oval = False
                         break
             else:
@@ -647,7 +737,7 @@ def _fit_bubble_layout(
                 if (max_line_w * scale_x) > eff_w:
                     fits_oval = False
 
-            if fits_oval and real_block_h <= eff_h + 2:
+            if fits_oval and real_block_h <= eff_h:
                 b_size = mid
                 b_font = font
                 b_lines = lines
@@ -717,17 +807,21 @@ def _render_bubble_patch_2x(
     ox = min_x - pad
     oy = min_y - pad
 
+    # Constant cap-top optical Y offset ('HE') so uppercase lines center DEAD-MIDDLE vertically
+    # and accented ('É', 'À') + unaccented lines keep 100% mathematically uniform leading!
+    ref_y_corr_2x, _ = _measure_cap_metrics(pdraw, font_2x)
+
     # 1. Optional colored outer glow (computed at 1x resolution then smoothly upsampled to 2x:
     #    4x fewer convolution pixels with identical low-frequency Gaussian halo, while glyphs stay crisp 2x!)
     if has_colored_glow and stroke_rgb is not None:
         font_1x = _load_font(font_path, font_size)
         glow_1x = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow_1x)
+        ref_y_corr_1x, _ = _measure_cap_metrics(gdraw, font_1x)
         glow_sw_1x = max(4, int(font_size * 0.14))
         for lx, ly, _, _, line in placed:
-            bbox_1x = gdraw.textbbox((0, 0), line, font=font_1x)
             gdraw.text(
-                (lx - ox, ly - oy - bbox_1x[1]),
+                (lx - ox, ly - oy - ref_y_corr_1x),
                 line,
                 font=font_1x,
                 fill=(*stroke_rgb, 255),
@@ -747,10 +841,8 @@ def _render_bubble_patch_2x(
         sdraw = ImageDraw.Draw(sh_layer)
         sh_off = max(2, int(font_size * 0.08)) * ss
         for lx, ly, _, _, line in placed:
-            bbox_2x = sdraw.textbbox((0, 0), line, font=font_2x)
-            y_corr = bbox_2x[1]
             sdraw.text(
-                ((lx - ox) * ss + sh_off, (ly - oy) * ss - y_corr + sh_off),
+                ((lx - ox) * ss + sh_off, (ly - oy) * ss - ref_y_corr_2x + sh_off),
                 line,
                 font=font_2x,
                 fill=(*shadow_rgb, 185),
@@ -766,10 +858,8 @@ def _render_bubble_patch_2x(
         # Render stroke first onto patch, then composite vertical gradient masked by glyph fill
         if sw_2x > 0 and stroke_rgb is not None:
             for lx, ly, _, _, line in placed:
-                bbox_2x = pdraw.textbbox((0, 0), line, font=font_2x)
-                y_corr = bbox_2x[1]
                 pdraw.text(
-                    ((lx - ox) * ss, (ly - oy) * ss - y_corr),
+                    ((lx - ox) * ss, (ly - oy) * ss - ref_y_corr_2x),
                     line,
                     font=font_2x,
                     fill=(*stroke_rgb, 255),
@@ -779,9 +869,7 @@ def _render_bubble_patch_2x(
         glyph_mask = Image.new("L", (pw * ss, ph * ss), 0)
         mdraw = ImageDraw.Draw(glyph_mask)
         for lx, ly, _, _, line in placed:
-            bbox_2x = mdraw.textbbox((0, 0), line, font=font_2x)
-            y_corr = bbox_2x[1]
-            mdraw.text(((lx - ox) * ss, (ly - oy) * ss - y_corr), line, font=font_2x, fill=255)
+            mdraw.text(((lx - ox) * ss, (ly - oy) * ss - ref_y_corr_2x), line, font=font_2x, fill=255)
         ys_m = np.where(np.array(glyph_mask) > 0)[0]
         if ys_m.size > 0:
             y0_g, y1_g = int(np.min(ys_m)), max(int(np.min(ys_m)) + 1, int(np.max(ys_m)))
@@ -795,10 +883,8 @@ def _render_bubble_patch_2x(
             patch = Image.alpha_composite(patch, grad_img)
     else:
         for lx, ly, _, _, line in placed:
-            bbox_2x = pdraw.textbbox((0, 0), line, font=font_2x)
-            y_corr = bbox_2x[1]
             pdraw.text(
-                ((lx - ox) * ss, (ly - oy) * ss - y_corr),
+                ((lx - ox) * ss, (ly - oy) * ss - ref_y_corr_2x),
                 line,
                 font=font_2x,
                 fill=(*text_rgb, 255),
@@ -882,10 +968,78 @@ def render_translated_bubbles_onto_image(
 
         interior = _compute_bubble_interior(cleaned_rgb, bubble)
         if interior is not None:
-            avail_y1, avail_y2, spans, is_rectangular = interior
+            avail_y1, avail_y2, spans, is_rectangular, block_cx = interior
             oval_shape = not is_rectangular
+        elif bubble.bubble_shape == "radiant" and bubble.parent_bubble_box is not None:
+            # Open glowing starburst (e.g. golden aura): measure the ACTUAL bright white core pixels
+            # inside parent_bubble_box so the block sits dead-center horizontally AND vertically!
+            pbx1, pby1, pbx2, pby2 = bubble.parent_bubble_box
+            pbx1, pby1 = max(0, pbx1), max(0, pby1)
+            pbx2, pby2 = min(img_w, pbx2), min(img_h, pby2)
+            pbw, pbh = max(40, pbx2 - pbx1), max(40, pby2 - pby1)
+            # Expand slightly downward/outward to capture full white starburst core if pbox was tight
+            ex_x1 = max(0, pbx1 - int(pbw * 0.08))
+            ex_y1 = max(0, pby1 - int(pbh * 0.08))
+            ex_x2 = min(img_w, pbx2 + int(pbw * 0.08))
+            ex_y2 = min(img_h, pby2 + int(pbh * 0.08))
+            core_roi = cleaned_rgb[ex_y1:ex_y2, ex_x1:ex_x2]
+            white_px = (np.min(core_roi, axis=2) >= 242).astype(np.uint8)
+            # Keep only the central connected white component containing the text center
+            num_l, lbls, _, _ = cv2.connectedComponentsWithStats(white_px, connectivity=4)
+            tcx_rel = max(0, min(core_roi.shape[1] - 1, (bubble.x + bubble.w // 2) - ex_x1))
+            tcy_rel = max(0, min(core_roi.shape[0] - 1, (bubble.y + bubble.h // 2) - ex_y1))
+            c_lbl = int(lbls[tcy_rel, tcx_rel]) if num_l > 1 else 0
+            if c_lbl > 0:
+                comp_mask = (lbls == c_lbl).astype(np.uint8) * 255
+                dist_c = cv2.distanceTransform(comp_mask, cv2.DIST_L2, 5)
+                max_dc = float(np.max(dist_c))
+                # Inner calm core away from golden spike tips
+                calm = (dist_c >= max(4.0, max_dc * 0.28)).astype(np.uint8)
+                ys_c, xs_c = np.where(calm > 0)
+                if ys_c.size >= 200:
+                    wy1, wy2 = int(np.min(ys_c)) + ex_y1, int(np.max(ys_c)) + ex_y1
+                    wx1, wx2 = int(np.min(xs_c)) + ex_x1, int(np.max(xs_c)) + ex_x1
+                    avail_y1 = wy1 + max(10, int((wy2 - wy1) * 0.06))
+                    avail_y2 = wy2 - max(10, int((wy2 - wy1) * 0.06))
+                    core_l = wx1 + max(10, int((wx2 - wx1) * 0.06))
+                    core_r = wx2 - max(10, int((wx2 - wx1) * 0.06))
+                    block_cx = int(round(float(np.mean(xs_c)) + ex_x1))
+                    spans = [(core_l, core_r)] * 9
+                else:
+                    mx, my = int(pbw * 0.20), int(pbh * 0.20)
+                    avail_y1, avail_y2 = pby1 + my, pby2 - my
+                    spans = [(pbx1 + mx, pbx2 - mx)] * 9
+                    block_cx = (pbx1 + pbx2) // 2
+            else:
+                mx, my = int(pbw * 0.20), int(pbh * 0.20)
+                avail_y1, avail_y2 = pby1 + my, pby2 - my
+                spans = [(pbx1 + mx, pbx2 - mx)] * 9
+                block_cx = (pbx1 + pbx2) // 2
+            is_rectangular = False
+            oval_shape = True
+        elif bubble.bubble_kind == "bubble" and bubble.parent_bubble_box is not None and not getattr(bubble, "is_partitioned_lobe", False):
+            # Textured / speedline / dark semi-transparent special speech bubble where flood-fill was
+            # properly rejected: build a clean centered oval safe-zone inside parent_bubble_box
+            # (guaranteed >= original text box) so text stays full-size and dead-center!
+            pbx1, pby1, pbx2, pby2 = bubble.parent_bubble_box
+            pbx1, pby1 = max(0, pbx1), max(0, pby1)
+            pbx2, pby2 = min(img_w, pbx2), min(img_h, pby2)
+            pbw, pbh = max(40, pbx2 - pbx1), max(40, pby2 - pby1)
+            mx = max(14, int(pbw * 0.16))
+            my = max(14, int(pbh * 0.16))
+            core_l = min(bubble.x, pbx1 + mx)
+            core_r = max(bubble.x + bubble.w, pbx2 - mx)
+            avail_y1 = min(bubble.y, pby1 + my)
+            avail_y2 = max(bubble.y + bubble.h, pby2 - my)
+            # Keep block centered at the bubble's optical midpoint (clamped gently toward original text)
+            p_cx = (pbx1 + pbx2) // 2
+            t_cx = bubble.x + bubble.w // 2
+            block_cx = p_cx if abs(p_cx - t_cx) <= int(pbw * 0.22) else int(round(0.6 * p_cx + 0.4 * t_cx))
+            spans = [(core_l, core_r)] * 9
+            is_rectangular = False
+            oval_shape = True
         else:
-            avail_y1, avail_y2, spans, is_rectangular = bubble.y, bubble.y + bubble.h, None, False
+            avail_y1, avail_y2, spans, is_rectangular, block_cx = bubble.y, bubble.y + bubble.h, None, False, None
             oval_shape = False
 
         tone = (getattr(bubble, "tone", None) or "dialogue").lower()
@@ -906,6 +1060,9 @@ def render_translated_bubbles_onto_image(
             target_lang=target_lang,
             page_ref_line_h=page_ref_line_h,
             is_emphasized=is_emphasized,
+            block_cx=block_cx,
+            tone=tone,
+            bubble_kind=bubble.bubble_kind,
         )
         if not lines:
             continue
@@ -955,6 +1112,8 @@ def render_translated_bubbles_onto_image(
 
         placed: List[Tuple[int, int, int, int, str]] = []
         span_h = max(1, avail_y2 - avail_y1)
+        # Single unified horizontal center axis for every line in the bubble (pro scanlation centering!)
+        unified_cx = block_cx if block_cx is not None else (bubble.x + bubble.w // 2)
         for idx, line in enumerate(lines):
             lw, lh = _measure_text(measure_draw, line, font)
             ly = start_y + idx * line_step
@@ -964,14 +1123,8 @@ def render_translated_bubbles_onto_image(
             elif bubble.align == "right":
                 lx = bubble.x + bubble.w - lw - 2
             else:
-                if spans:
-                    line_cy = ly + 0.5 * line_step
-                    frac = max(0.0, min(0.999, (line_cy - avail_y1) / span_h))
-                    s_idx = int(frac * len(spans))
-                    slice_cx = (spans[s_idx][0] + spans[s_idx][1]) // 2
-                    lx = slice_cx - lw // 2
-                else:
-                    lx = bubble.x + (bubble.w - lw) // 2
+                # Strictly preserve single unified center axis across ALL lines (no per-line staircase jumps!)
+                lx = int(round(unified_cx - lw / 2.0))
 
             lx = max(2, min(img_w - lw - 2, lx))
             ly = max(2, min(img_h - lh - 2, ly))
@@ -1003,10 +1156,9 @@ def render_translated_bubbles_onto_image(
             )
             measure_draw = ImageDraw.Draw(base_img)
         else:
-            # Fast native 1x path (~5x faster, 0 transient RGBA patch!) for standard upright bubbles
+            # Fast native 1x path (~5x faster, 0 transient RGBA patch!) with constant cap-top offset
+            ref_y_corr_1x, _ = _measure_cap_metrics(measure_draw, font)
             for lx, ly, _, _, line in placed:
-                bbox_1x = measure_draw.textbbox((0, 0), line, font=font)
-                y_corr = bbox_1x[1]
-                measure_draw.text((lx, ly - y_corr), line, font=font, fill=text_rgb)
+                measure_draw.text((lx, ly - ref_y_corr_1x), line, font=font, fill=text_rgb)
 
     return np.array(base_img)

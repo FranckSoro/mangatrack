@@ -89,45 +89,72 @@ def _find_cjk_fallback_font(target_lang: str) -> Optional[Path]:
 
 
 def _pick_font_path(bubble: TextBubble, target_lang: str = "fr") -> Path:
-    """Choose the bundled scanlation font matching bubble role/shape/tone and target script."""
+    """
+    Choose the bundled scanlation font matching bubble role, shape, and emotion:
+    - system                 -> ChakraPetch-Bold (RPG/status UI boxes)
+    - dramatic short shout   -> Bangers-Regular (floating SFX / explosive <= 18-char shouts)
+    - intense angry shout    -> BarlowSemiCondensed-ExtraBold (heavy '!!' / red / aggressive burst)
+    - urgent shout           -> BalsamiqSans-BoldItalic or BarlowSemiCondensed-Bold
+    - radiant / emotional    -> BalsamiqSans-BoldItalic (warm, expressive awe / glowing bubbles)
+    - thought / cloud        -> ComicNeue-BoldItalic (sleek slanted inner thoughts)
+    - narration / rect box   -> BarlowSemiCondensed-Bold (crisp condensed narration)
+    - whisper / soft aside   -> PatrickHand-Regular (light handwritten)
+    - standard dialogue      -> ComicNeue-Bold (clean, airy, comic-book weight like Wild Words/Anime Ace)
+    """
     lang_code = (target_lang or "fr").split("-")[0].lower()
     if lang_code in ("ja", "ko", "zh"):
         cjk = _find_cjk_fallback_font(target_lang)
         if cjk is not None:
             return cjk
 
-    raw_len = len((bubble.translated_text or bubble.original_text or "").strip())
+    raw_text = (bubble.translated_text or bubble.original_text or "").strip()
+    raw_len = len(raw_text)
     tone = (getattr(bubble, "tone", None) or "dialogue").lower()
     shape = (getattr(bubble, "bubble_shape", None) or "round").lower()
+    font_scale = float(getattr(bubble, "font_scale", 1.0) or 1.0)
 
     if tone == "system" and (FONTS_DIR / "ChakraPetch-Bold.ttf").exists():
         return FONTS_DIR / "ChakraPetch-Bold.ttf"
 
+    # Dramatic floating display text or short explosive outbursts
     if (
         (tone == "shout" or bubble.is_shouting)
-        and raw_len <= 14
-        and bubble.bubble_kind == "free_text"
+        and raw_len <= 18
+        and (bubble.bubble_kind == "free_text" or "!!" in raw_text)
+        and font_scale >= 1.35
         and (FONTS_DIR / "Bangers-Regular.ttf").exists()
     ):
         return FONTS_DIR / "Bangers-Regular.ttf"
 
-    if (tone == "shout" or shape == "spiky" or bubble.is_shouting) and (
-        FONTS_DIR / "BarlowSemiCondensed-ExtraBold.ttf"
-    ).exists():
-        return FONTS_DIR / "BarlowSemiCondensed-ExtraBold.ttf"
+    # Radiant / glowing emotional awe bubbles (e.g. golden starburst wonder / solemn proclamation)
+    if (tone == "emotion" or shape == "radiant") and (FONTS_DIR / "BalsamiqSans-BoldItalic.ttf").exists():
+        return FONTS_DIR / "BalsamiqSans-BoldItalic.ttf"
 
-    if (tone == "narration" or shape == "rect") and (FONTS_DIR / "BarlowSemiCondensed-Bold.ttf").exists():
-        return FONTS_DIR / "BarlowSemiCondensed-Bold.ttf"
-
-    if tone == "thought" or shape == "cloud" or bubble.is_italic:
-        for name in ("BalsamiqSans-BoldItalic.ttf", "ComicNeue-BoldItalic.ttf"):
+    # Inner thoughts, cloud bubbles, or reflective slanted text
+    if tone == "thought" or shape == "cloud" or (bubble.is_italic and tone != "shout"):
+        for name in ("ComicNeue-BoldItalic.ttf", "BalsamiqSans-BoldItalic.ttf"):
             if (FONTS_DIR / name).exists():
                 return FONTS_DIR / name
 
+    # Genuine heavy/angry shouts vs dynamic urgent bursts
+    if tone == "shout" or shape == "spiky" or bubble.is_shouting:
+        is_heavy_anger = ("!!" in raw_text) or (font_scale >= 1.40) or (bubble.bubble_kind == "free_text")
+        if is_heavy_anger and (FONTS_DIR / "BarlowSemiCondensed-ExtraBold.ttf").exists():
+            return FONTS_DIR / "BarlowSemiCondensed-ExtraBold.ttf"
+        for name in ("BalsamiqSans-BoldItalic.ttf", "BarlowSemiCondensed-Bold.ttf"):
+            if (FONTS_DIR / name).exists():
+                return FONTS_DIR / name
+
+    # Rectangular narration boxes -> clean narrower upright sans
+    if (tone == "narration" or shape == "rect") and (FONTS_DIR / "BarlowSemiCondensed-Bold.ttf").exists():
+        return FONTS_DIR / "BarlowSemiCondensed-Bold.ttf"
+
+    # Whispers / soft asides -> light handwritten
     if tone == "whisper" and (FONTS_DIR / "PatrickHand-Regular.ttf").exists():
         return FONTS_DIR / "PatrickHand-Regular.ttf"
 
-    for name in ("BalsamiqSans-Bold.ttf", "ComicNeue-Bold.ttf", "ComicNeue-Regular.ttf"):
+    # Standard dialogue bubbles -> crisp, airy comic lettering (medium-bold weight, not heavy block!)
+    for name in ("ComicNeue-Bold.ttf", "BalsamiqSans-Bold.ttf", "ComicNeue-Regular.ttf"):
         if (FONTS_DIR / name).exists():
             return FONTS_DIR / name
     return FONTS_DIR / "ComicNeue-Regular.ttf"
@@ -177,7 +204,9 @@ def _sanitize_text_for_font(text: str, font_path: Path, target_lang: str = "fr")
 
     lang_code = (target_lang or "fr").split("-")[0].lower()
     if lang_code == "fr":
-        cleaned = re.sub(r"[ \u00a0]+([?!;:]+)", "\u00a0\\1", cleaned)
+        # Keep '...!' / '...?' glued cleanly like FR scanlations (e.g. 'PLUS...!'), while gluing NBSP before '!' / '?'
+        cleaned = re.sub(r"\.{3}[ \u00a0]+([?!]+)", r"...\1", cleaned)
+        cleaned = re.sub(r"(?<!\.)[ \u00a0]+([?!;:]+)", "\u00a0\\1", cleaned)
         cleaned = re.sub(r"[ \u00a0]+([.,])", r"\1", cleaned)
     elif lang_code in ("en", "es", "de", "it", "pt"):
         cleaned = re.sub(r"[ \u00a0]+([?!.,;:]+)", r"\1", cleaned)
@@ -204,6 +233,30 @@ def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
 @lru_cache(maxsize=8192)
 def _cached_glyph_width(font: ImageFont.FreeTypeFont, text: str) -> int:
     return max(1, int(math.ceil(font.getlength(text))))
+
+
+@lru_cache(maxsize=64)
+def _font_cap_metrics_ratio(path_str: str) -> Tuple[float, float]:
+    """
+    Return (cap_height_ratio, cap_top_ratio) of uppercase letters ('HE') relative to font.size.
+    Because FreeType `font.size` is the EM square (~1.4x larger than uppercase glyph height),
+    converting OCR `orig_line_h` via `orig_line_h / cap_height_ratio` preserves 1:1 visual size!
+    """
+    try:
+        ref_font = _load_font_cached(path_str, 100)
+        bbox = ref_font.getbbox("HE")
+        if bbox is not None:
+            cap_h = max(35, bbox[3] - bbox[1])
+            return cap_h / 100.0, bbox[1] / 100.0
+    except Exception:
+        pass
+    return 0.70, 0.22
+
+
+def _measure_cap_metrics(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont) -> Tuple[int, int]:
+    """Return (cap_top, cap_height) for uppercase glyphs of `font` for exact vertical optical centering."""
+    bbox = draw.textbbox((0, 0), "HE", font=font)
+    return int(bbox[1]), max(8, int(bbox[3] - bbox[1]))
 
 
 def _measure_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> int:

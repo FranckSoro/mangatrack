@@ -92,7 +92,7 @@ class SharedJsonTranslationCache:
         skip_free_text: bool,
     ) -> str:
         norm_url = (image_url or "").split("#", 1)[0].strip()
-        raw = f"v5|{norm_url}|{(source_lang or 'auto').strip().lower()}|{(target_lang or 'fr').strip().lower()}|{int(bool(skip_free_text))}"
+        raw = f"v8|{norm_url}|{(source_lang or 'auto').strip().lower()}|{(target_lang or 'fr').strip().lower()}|{int(bool(skip_free_text))}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def get(
@@ -127,7 +127,13 @@ class SharedJsonTranslationCache:
                             "UPDATE page_translations SET last_access = ? WHERE cache_key = ?",
                             (now, key),
                         )
-            return json.loads(zlib.decompress(blob).decode("utf-8"))
+            decoded = json.loads(zlib.decompress(blob).decode("utf-8"))
+            # Defensive guard: reject any legacy/corrupted entry containing empty translations
+            for b in decoded.get("bubbles") or []:
+                if isinstance(b, dict) and str(b.get("original_text") or "").strip():
+                    if not str(b.get("translated_text") or "").strip():
+                        return None
+            return decoded
         except Exception as exc:
             logger.debug("Shared JSON cache read error: %s", exc)
             return None
@@ -151,6 +157,10 @@ class SharedJsonTranslationCache:
                 for k, v in data.items()
                 if k not in ("original_image", "translated_image", "cleaned_image")
             }
+            for b in safe_data.get("bubbles") or []:
+                if isinstance(b, dict) and str(b.get("original_text") or "").strip():
+                    if not str(b.get("translated_text") or "").strip():
+                        return
             blob = zlib.compress(
                 json.dumps(safe_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
                 level=6,

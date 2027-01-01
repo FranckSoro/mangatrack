@@ -220,8 +220,8 @@ class EphemeralDecodedImageCache:
             self._store[key] = (time.time() + self.ttl_seconds, arr, was_resized, nbytes)
             self._total_bytes += nbytes
             while self._total_bytes > self.max_bytes and self._store:
-                _, _, _, evicted_bytes = self._store.popitem(last=False)
-                self._total_bytes -= evicted_bytes
+                _, evicted_entry = self._store.popitem(last=False)
+                self._total_bytes -= evicted_entry[3]
 
 
 page_cache = EphemeralPageCache(max_items=PAGE_CACHE_ITEMS, ttl_seconds=300)
@@ -998,7 +998,13 @@ async def api_render_page(req: RenderPageRequest, request: Request):
             req.omit_duplicate_original,
         )
         # Persist ONLY compact bubble metadata + translated text (~1.5 KB compressed, ZERO image bytes!)
-        if req.save_cache and req.image_url and req.target_lang:
+        # Guard: NEVER poison the 14-day shared cache with untranslated/empty bubbles!
+        all_bubbles_translated = all(
+            bool(str(b.get("translated_text") or "").strip())
+            for b in req.bubbles
+            if str(b.get("original_text") or "").strip()
+        )
+        if req.save_cache and req.image_url and req.target_lang and all_bubbles_translated:
             cache_entry = {
                 "width": rendered.get("width", 0),
                 "height": rendered.get("height", 0),

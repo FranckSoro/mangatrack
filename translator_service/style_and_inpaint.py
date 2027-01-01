@@ -936,14 +936,19 @@ def _detect_shadow_and_text_gradient(
     return shadow_hex, grad_bottom
 
 
-def _classify_bubble_shape(safe_interior: Optional[np.ndarray], bubble_kind: str) -> str:
+def _classify_bubble_shape(
+    safe_interior: Optional[np.ndarray],
+    bubble_kind: str,
+    roi_orig: Optional[np.ndarray] = None,
+) -> str:
     """
-    Fast (< 1 ms) geometric classification of a speech bubble's interior contour:
-    - 'rect'  : square / rectangular narration box
-    - 'spiky' : jagged shouting / shock bubble
-    - 'cloud' : bumpy thought bubble
-    - 'round' : classic oval / round dialogue bubble
-    - 'free'  : floating text directly on artwork
+    Fast (< 1 ms) geometric + border-aura classification of a speech bubble's interior contour:
+    - 'rect'    : square / rectangular narration box
+    - 'radiant' : glowing / colored-aura / golden starburst emotional bubble
+    - 'cloud'   : scalloped / bumpy thought bubble
+    - 'spiky'   : sharp jagged shouting / shock bubble (achromatic black-outlined burst)
+    - 'round'   : classic oval / round dialogue bubble
+    - 'free'    : floating text directly on artwork
     """
     if bubble_kind != "bubble" or safe_interior is None:
         return "free"
@@ -964,10 +969,38 @@ def _classify_bubble_shape(safe_interior: Optional[np.ndarray], bubble_kind: str
 
     if rectangularity >= 0.87 and solidity >= 0.94:
         return "rect"
-    # Only flag genuinely jagged spiky shout bubbles (never misclassify a normal round bubble
-    # with an upward/downward speech tail as a thought/cloud bubble!)
-    if solidity < 0.72 and circularity < 0.38:
+
+    # Inspect the immediate border halo ring around the bubble interior to detect glowing/colored
+    # emotional starbursts (gold/amber/pink/blue aura like awe & emotional thoughts!)
+    has_colored_aura = False
+    if roi_orig is not None and roi_orig.shape[:2] == safe_interior.shape[:2]:
+        k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        ring = (cv2.dilate(safe_interior, k_ring, iterations=1) > 0) & (safe_interior == 0)
+        if int(np.count_nonzero(ring)) >= 60:
+            ring_px = roi_orig[ring].astype(np.float32)
+            # Exclude near-white background pixels; inspect the actual border/ray ink pixels
+            r_min = np.min(ring_px, axis=1)
+            r_max = np.max(ring_px, axis=1)
+            r_sat = (r_max - r_min) / (r_max + 1e-5)
+            non_white = ring_px[r_min < 225.0]
+            if len(non_white) >= 35:
+                nw_min = np.min(non_white, axis=1)
+                nw_max = np.max(non_white, axis=1)
+                nw_sat = (nw_max - nw_min) / (nw_max + 1e-5)
+                # Golden/blue/pink glowing rays have noticeable saturation and bright/mid luminance
+                # whereas standard black ink outlines have low saturation (< 0.16) and dark value.
+                if float(np.percentile(nw_sat, 75)) >= 0.28 and float(np.percentile(nw_max, 75)) >= 135.0:
+                    has_colored_aura = True
+
+    if has_colored_aura and (solidity < 0.91 or circularity < 0.62):
+        return "radiant"
+
+    if solidity < 0.74 and circularity < 0.42:
         return "spiky"
+
+    if 0.74 <= solidity < 0.90 and 0.36 <= circularity < 0.66:
+        return "cloud"
+
     return "round"
 
 
@@ -992,6 +1025,8 @@ def _infer_default_tone(
         ):
             return "system"
         return "narration"
+    if bubble_shape == "radiant":
+        return "emotion"
     if bubble_shape == "spiky" or is_shouting or ("!!" in text and font_scale >= 1.1):
         return "shout"
     if bubble_shape == "cloud":
@@ -1104,6 +1139,14 @@ def _build_safe_bubble_interior_mask(
     outer_edges_sealed = None
     flood_combined = _run_flood_with_barrier(edges_thick, tol=7)
 
+    # Pass 1b: bridge tiny 2-3px anti-aliased gaps in black/dark bubble outlines cleanly
+    # (prevents sharp-outlined bubbles sitting on bright white panels from leaking into the panel!)
+    if cv2.countNonZero(flood_combined) < int(rh * rw * 0.08):
+        edges_closed = cv2.morphologyEx(
+            edges_thick, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        )
+        flood_combined = _run_flood_with_barrier(edges_closed, tol=7)
+
     # Pass 2 (Starburst / radial-hair thought bubbles!): if flood-fill leaked through tiny 3-8px
     # gaps between radial black hairs, seal ONLY the non-text outer hair ring with a 15x15 kernel
     # so the radial hairs form a watertight oval barrier without touching interior text!
@@ -1118,35 +1161,41 @@ def _build_safe_bubble_interior_mask(
         if cv2.countNonZero(flood_combined) >= int(rh * rw * 0.08):
             used_sealed_barrier = True
 
-    # Fallback to fixed LAB similarity if edge barrier / leak guard rejected floating flood-fill
+    # Pass 3 (Soft glowing / golden / pastel radiant starbursts without dark Canny edges!):
+    # Tight fixed-range LAB similarity (dist < 15 from pure core) stops cleanly at soft colored rays
+    # instead of floating-walking out into pale background corners!
     if cv2.countNonZero(flood_combined) < int(rh * rw * 0.08):
-        is_bg = ((lab_dist_sq < 676.0) & (edges_thick == 0)).astype(np.uint8) * 255
-        num_labels, labels, _, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
-        if num_labels <= 1:
+        for tight_sq in (225.0, 441.0, 676.0):
+            is_bg = ((lab_dist_sq < tight_sq) & (edges_thick == 0 if tight_sq >= 676.0 else True)).astype(np.uint8) * 255
+            num_labels, labels, _, _ = cv2.connectedComponentsWithStats(is_bg, connectivity=4)
+            if num_labels <= 1:
+                continue
+            sub = labels[my0:my1, mx0:mx1]
+            vals, counts = np.unique(sub[sub > 0], return_counts=True)
+            if vals.size == 0:
+                continue
+            order = np.argsort(counts)[::-1]
+            primary_lbl = int(vals[order[0]])
+            primary_count = int(counts[order[0]])
+            if primary_count < int(rh * rw * 0.08):
+                continue
+            comp = (labels == primary_lbl).astype(np.uint8) * 255
+            for idx in order[1:4]:
+                if int(counts[idx]) >= int(primary_count * 0.12):
+                    comp[labels == int(vals[idx])] = 255
+            corners_hit = (
+                int(comp[0, 0] > 0)
+                + int(comp[0, rw - 1] > 0)
+                + int(comp[rh - 1, 0] > 0)
+                + int(comp[rh - 1, rw - 1] > 0)
+            )
+            perim_px = np.concatenate([comp[0, :], comp[-1, :], comp[:, 0], comp[:, -1]])
+            if corners_hit >= 3 or float(np.mean(perim_px > 0)) > 0.45:
+                continue
+            flood_combined = comp
+            break
+        if cv2.countNonZero(flood_combined) < int(rh * rw * 0.08):
             return None
-        sub = labels[my0:my1, mx0:mx1]
-        vals, counts = np.unique(sub[sub > 0], return_counts=True)
-        if vals.size == 0:
-            return None
-        order = np.argsort(counts)[::-1]
-        primary_lbl = int(vals[order[0]])
-        primary_count = int(counts[order[0]])
-        if primary_count < int(rh * rw * 0.08):
-            return None
-        comp = (labels == primary_lbl).astype(np.uint8) * 255
-        for idx in order[1:4]:
-            if int(counts[idx]) >= int(primary_count * 0.12):
-                comp[labels == int(vals[idx])] = 255
-        corners_hit = (
-            int(comp[0, 0] > 0)
-            + int(comp[0, rw - 1] > 0)
-            + int(comp[rh - 1, 0] > 0)
-            + int(comp[rh - 1, rw - 1] > 0)
-        )
-        perim_px = np.concatenate([comp[0, :], comp[-1, :], comp[:, 0], comp[:, -1]])
-        if corners_hit >= 3 or float(np.mean(perim_px > 0)) > 0.50:
-            return None
-        flood_combined = comp
 
     # Bridge tiny 1-2px edge gaps inside the filled background before hole-filling
     close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))

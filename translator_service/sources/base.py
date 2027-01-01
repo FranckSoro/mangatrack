@@ -9,6 +9,7 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import logging
 import re
 import threading
 import time
@@ -16,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 from translator_service.extractor import (
     DEFAULT_HEADERS,
@@ -284,13 +287,26 @@ class BaseScanSource(ABC):
             return resp
 
         if is_antibot_blocked_response(resp.status_code, resp.text, check_limit=8000):
+            title_m = re.search(r"<title[^>]*>(.*?)</title>", (resp.text or "")[:4000], re.IGNORECASE | re.DOTALL)
+            page_title = re.sub(r"\s+", " ", title_m.group(1)).strip()[:120] if title_m else ""
+            logger.warning(
+                "Source '%s' blocked request (%s): status=%s server=%r cf-mitigated=%r cf-ray=%r title=%r",
+                self.key,
+                clean_url,
+                resp.status_code,
+                resp.headers.get("server", ""),
+                resp.headers.get("cf-mitigated", ""),
+                resp.headers.get("cf-ray", ""),
+                page_title,
+            )
             raise ExtractionError(
-                f"{self.name} a temporairement refusé la requête (protection anti-bot ou limitation).",
+                "La source a temporairement refusé la requête (protection anti-bot ou limitation).",
                 blocked=True,
             )
 
         if resp.status_code >= 400:
-            raise ExtractionError(f"{self.name} a répondu avec HTTP {resp.status_code}.")
+            logger.warning("Source '%s' HTTP error (%s): status=%s", self.key, clean_url, resp.status_code)
+            raise ExtractionError(f"La source a répondu avec HTTP {resp.status_code}.")
 
         return resp
 

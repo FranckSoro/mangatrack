@@ -33,7 +33,7 @@ const state = {
    EPHEMERAL BROWSER INDEXEDDB CACHE (0 server image storage!)
    Reloading F5 or re-opening a chapter restores pages in <100ms.
    ============================================================== */
-const IDB_NAME = "mt_reader_cache_v5";
+const IDB_NAME = "mt_reader_cache_v8";
 const IDB_STORE = "pages";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_ITEMS = 90;
@@ -891,29 +891,34 @@ async function runChapterPipeline(token) {
                     );
                     if (token !== state.sessionToken) return;
                     if (Array.isArray(trData.translations) && trData.translations.length === allTexts.length) {
-                        if (trData.detected_lang && trData.detected_lang !== "auto") {
-                            detectedLang = trData.detected_lang;
-                            state.detectedLang = detectedLang;
-                        }
-                        const trStyles = Array.isArray(trData.styles) && trData.styles.length === allTexts.length ? trData.styles : null;
-                        for (let i = 0; i < bubbleMap.length; i++) {
-                            const { page, bIdx: j } = bubbleMap[i];
-                            const tr = trData.translations[i];
-                            page.scanBubbles[j].translated_text = tr;
-                            if (trStyles && trStyles[i]) {
-                                const curTone = page.scanBubbles[j].tone || "dialogue";
-                                const llmTone = trStyles[i];
-                                if (curTone === "dialogue" || llmTone === "thought" || llmTone === "whisper" || llmTone === "system") {
-                                    page.scanBubbles[j].tone = llmTone;
+                        const hasEmptyTranslation = trData.translations.some(
+                            (tr, idx) => Boolean((allTexts[idx] || "").trim()) && !String(tr || "").trim()
+                        );
+                        if (!hasEmptyTranslation) {
+                            if (trData.detected_lang && trData.detected_lang !== "auto") {
+                                detectedLang = trData.detected_lang;
+                                state.detectedLang = detectedLang;
+                            }
+                            const trStyles = Array.isArray(trData.styles) && trData.styles.length === allTexts.length ? trData.styles : null;
+                            for (let i = 0; i < bubbleMap.length; i++) {
+                                const { page, bIdx: j } = bubbleMap[i];
+                                const tr = trData.translations[i];
+                                page.scanBubbles[j].translated_text = tr;
+                                if (trStyles && trStyles[i]) {
+                                    const curTone = page.scanBubbles[j].tone || "dialogue";
+                                    const llmTone = trStyles[i];
+                                    if (curTone === "dialogue" || llmTone === "thought" || llmTone === "emotion" || llmTone === "whisper" || llmTone === "system") {
+                                        page.scanBubbles[j].tone = llmTone;
+                                    }
+                                }
+                                if (allTexts[i] && tr) {
+                                    rollingContext.push([allTexts[i], tr]);
                                 }
                             }
-                            if (allTexts[i] && tr) {
-                                rollingContext.push([allTexts[i], tr]);
-                            }
+                            rollingContext = rollingContext.slice(-10);
+                            pagesWithBubbles.forEach((p) => { p.bubblesTranslated = true; });
+                            batchTranslatedOk = true;
                         }
-                        rollingContext = rollingContext.slice(-10);
-                        pagesWithBubbles.forEach((p) => { p.bubblesTranslated = true; });
-                        batchTranslatedOk = true;
                     }
                 } catch (_) {
                     batchTranslatedOk = false;

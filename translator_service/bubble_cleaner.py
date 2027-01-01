@@ -105,7 +105,7 @@ def _scrub_residual_ink_in_bubble(
         return
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(anomalies, connectivity=8)
-    max_blob_area = min(1800, int(cv2.countNonZero(check_zone) * 0.12))
+    max_blob_area = min(6500, int(cv2.countNonZero(check_zone) * 0.22))
     scrub_mask = np.zeros((rh, rw), dtype=np.uint8)
     for lbl in range(1, num_labels):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
@@ -115,9 +115,9 @@ def _scrub_residual_ink_in_bubble(
         y = int(stats[lbl, cv2.CC_STAT_TOP])
         w = int(stats[lbl, cv2.CC_STAT_WIDTH])
         h = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-        if w > 160 or h > 60:
+        if w > 280 or h > 115:
             continue
-        if x <= 1 or y <= 1 or (x + w) >= rw - 1 or (y + h) >= rh - 1:
+        if x <= 2 or y <= 2 or (x + w) >= rw - 2 or (y + h) >= rh - 2:
             continue
         scrub_mask[labels == lbl] = 255
 
@@ -216,6 +216,17 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
             safe_interior = _build_safe_bubble_interior_mask(
                 img_rgb, bx1, by1, bx2, by2, bg_rgb, lines=box_lines
             )
+            # Invariant: a valid closed bubble interior can NEVER be narrower/shorter than the
+            # original text block that sat inside it (rejects narrow pockets trapped between vertical speedlines!).
+            if safe_interior is not None:
+                si_ys, si_xs = np.where(safe_interior > 0)
+                if si_ys.size < 120:
+                    safe_interior = None
+                else:
+                    si_w = int(si_xs.max() - si_xs.min()) + 1
+                    si_h = int(si_ys.max() - si_ys.min()) + 1
+                    if si_w < int(bubble.w * 0.80) or si_h < int(bubble.h * 0.78):
+                        safe_interior = None
             if safe_interior is not None:
                 rh, rw = by2 - by1, bx2 - bx1
                 roi_orig = img_rgb[by1:by2, bx1:bx2]
@@ -250,6 +261,7 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
 
                 covered_lines: List[OCRLine] = []
                 uncovered_lines: List[OCRLine] = []
+                partial_lines: List[OCRLine] = []
                 l_mask = np.zeros((rh, rw), dtype=np.uint8)
                 for line in bubble.lines:
                     l_mask.fill(0)
@@ -259,6 +271,10 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     l_cov = float(cv2.countNonZero(cv2.bitwise_and(l_mask, safe_interior))) / l_nz
                     if l_cov >= 0.62:
                         covered_lines.append(line)
+                        if l_cov < 0.97:
+                            # Part of this OCR line sticks outside safe_interior (e.g. a brush word crossing
+                            # a faint panel border inside the bubble) -> MUST still be erased!
+                            partial_lines.append(line)
                     else:
                         uncovered_lines.append(line)
 
@@ -268,6 +284,8 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     s_diff = bg_samples - true_bg_med
                     sample_dists = np.sqrt(np.sum(s_diff * s_diff, axis=1))
                     p85_dist = float(np.percentile(sample_dists, 85))
+                    med_dist = float(np.median(sample_dists))
+                    solid_inlier_ratio = float(np.mean(sample_dists < 18.0))
                     inlier_thresh = max(28.0, p85_dist * 1.8)
                     roi_diff = roi_orig.astype(np.float32) - true_bg_med
                     clean_inliers = clean_bg_mask & (
@@ -278,7 +296,8 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     alpha = np.clip(alpha * 1.35, 0.0, 1.0)[..., None]
 
                     cleaned_tier12 = False
-                    if p85_dist < 13.0:
+                    # Robust solid check: tolerate up to ~28% OCR-missed brush ink inside a flat bubble!
+                    if p85_dist < 13.0 or (med_dist < 8.0 and solid_inlier_ratio >= 0.72):
                         true_bg_rgb = tuple(int(round(v)) for v in true_bg_med)
                         if clean_box not in cleaned_full_boxes:
                             bg_f = np.array(true_bg_rgb, dtype=np.float32)[None, None, :]
@@ -308,15 +327,98 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     if cleaned_tier12:
                         bubble._cached_interior = (bx1, by1, safe_interior)
                         if not bubble.is_partitioned_lobe:
-                            bubble.bubble_shape = _classify_bubble_shape(safe_interior, bubble.bubble_kind)
+                            bubble.bubble_shape = _classify_bubble_shape(
+                                safe_interior, bubble.bubble_kind, roi_orig=roi_orig
+                            )
+                            tr_probe = (bubble.translated_text or bubble.original_text or "").strip()
                             if bubble.bubble_shape == "rect" and bubble.tone == "dialogue":
                                 bubble.tone = "narration"
+                            elif bubble.bubble_shape == "radiant":
+                                # Golden/colored glowing aura bubbles are emotional/awe thoughts, not harsh shouts!
+                                if bubble.tone in ("dialogue", "shout"):
+                                    bubble.tone = "emotion"
+                                bubble.is_italic = True
+                                bubble.is_shouting = False
+                            elif bubble.bubble_shape == "cloud":
+                                if bubble.tone in ("dialogue", "shout"):
+                                    bubble.tone = "thought"
+                                bubble.is_italic = True
+                                bubble.is_shouting = False
                             elif bubble.bubble_shape == "spiky" and bubble.tone == "dialogue":
-                                bubble.tone = "shout"
-                                bubble.is_shouting = True
+                                if "!" in tr_probe or bubble.font_scale >= 1.25:
+                                    bubble.tone = "shout"
+                                    bubble.is_shouting = True
+                                else:
+                                    # Radial-hair intense/ominous burst without '!' (e.g. "SI TU LE PEUX...") -> slanted italic
+                                    bubble.tone = "thought"
+                                    bubble.is_italic = True
                         for uline in uncovered_lines:
                             _add_line_to_complex_mask(complex_mask, uline, img_w, img_h)
+                        for pline in partial_lines:
+                            # Erase ONLY the uncovered portion of partially-covered OCR lines cleanly via LaMa!
+                            p_pts = np.array(pline.polygon, dtype=np.int32)
+                            pad_px = max(11, min(19, int(pline.h * 0.24)))
+                            if pad_px % 2 == 0:
+                                pad_px += 1
+                            margin = pad_px + 4
+                            lx1 = max(0, int(np.min(p_pts[:, 0])) - margin)
+                            ly1 = max(0, int(np.min(p_pts[:, 1])) - margin)
+                            lx2 = min(img_w, int(np.max(p_pts[:, 0])) + margin + 1)
+                            ly2 = min(img_h, int(np.max(p_pts[:, 1])) + margin + 1)
+                            if lx2 > lx1 and ly2 > ly1:
+                                lp = np.zeros((ly2 - ly1, lx2 - lx1), dtype=np.uint8)
+                                cv2.fillPoly(lp, [p_pts - np.array([lx1, ly1], dtype=np.int32)], 255)
+                                lp = cv2.dilate(lp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad_px, pad_px)), iterations=1)
+                                # Exclude pixels already cleaned inside safe_interior
+                                ix1, iy1 = max(lx1, bx1), max(ly1, by1)
+                                ix2, iy2 = min(lx2, bx2), min(ly2, by2)
+                                if ix2 > ix1 and iy2 > iy1:
+                                    lp[(iy1 - ly1):(iy2 - ly1), (ix1 - lx1):(ix2 - lx1)][
+                                        safe_interior[(iy1 - by1):(iy2 - by1), (ix1 - bx1):(ix2 - bx1)] > 0
+                                    ] = 0
+                                if cv2.countNonZero(lp) > 0:
+                                    complex_mask[ly1:ly2, lx1:lx2] = cv2.bitwise_or(complex_mask[ly1:ly2, lx1:lx2], lp)
                         continue
+
+            # Even when an open/soft glowing starburst bubble (e.g. golden awe burst without dark border)
+            # had no closed flood-fill contour, detect its glowing colored halo ring between parent_bubble_box
+            # and parent_text_box so it still receives emotional italic typography & full-core centering!
+            if (
+                not bubble.is_partitioned_lobe
+                and bubble.parent_bubble_box is not None
+                and bubble.parent_text_box is not None
+            ):
+                pbx1, pby1, pbx2, pby2 = bubble.parent_bubble_box
+                ptx1, pty1, ptx2, pty2 = bubble.parent_text_box
+                pbx1, pby1 = max(0, pbx1), max(0, pby1)
+                pbx2, pby2 = min(img_w, pbx2), min(img_h, pby2)
+                if (pbx2 - pbx1) > (ptx2 - ptx1) + 40 and (pby2 - pby1) > (pty2 - pty1) + 40:
+                    halo_roi = img_rgb[pby1:pby2, pbx1:pbx2]
+                    h_mask = np.ones((pby2 - pby1, pbx2 - pbx1), dtype=bool)
+                    h_mask[
+                        max(0, pty1 - pby1) : min(pby2 - pby1, pty2 - pby1),
+                        max(0, ptx1 - pbx1) : min(pbx2 - pbx1, ptx2 - pbx1),
+                    ] = False
+                    halo_px = halo_roi[h_mask].astype(np.float32)
+                    if len(halo_px) >= 200:
+                        h_min = np.min(halo_px, axis=1)
+                        h_max = np.max(halo_px, axis=1)
+                        non_white = halo_px[h_min < 228.0]
+                        if len(non_white) >= max(120, int(len(halo_px) * 0.18)):
+                            nw_min = np.min(non_white, axis=1)
+                            nw_max = np.max(non_white, axis=1)
+                            nw_sat = (nw_max - nw_min) / (nw_max + 1e-5)
+                            # Golden/amber/pink/blue glowing rays: bright & saturated halo around a white core
+                            if (
+                                float(np.percentile(nw_sat, 70)) >= 0.26
+                                and float(np.percentile(nw_max, 70)) >= 165.0
+                                and float(np.mean(h_min >= 235.0)) >= 0.18
+                            ):
+                                bubble.bubble_shape = "radiant"
+                                if bubble.tone in ("dialogue", "shout"):
+                                    bubble.tone = "emotion"
+                                bubble.is_italic = True
+                                bubble.is_shouting = False
 
         if not bubble.is_complex_bg:
             for line in bubble.lines:
@@ -338,6 +440,43 @@ def clean_bubbles_inpaint(img_rgb: np.ndarray, bubbles: List[TextBubble]) -> np.
                     roi[local_mask > 0] = bg_rgb
                 else:
                     _add_line_to_complex_mask(complex_mask, line, img_w, img_h)
+
+            # Fallback safety net when safe_interior returned None on a solid bubble:
+            # Also erase OCR-missed stylized/brush glyphs strictly inside RT-DETR's tight `parent_text_box`
+            # (only when the perimeter of parent_text_box matches the uniform bubble background!).
+            if bubble.bubble_kind == "bubble" and bubble.parent_text_box is not None:
+                tx1, ty1, tx2, ty2 = bubble.parent_text_box
+                tx1 = max(0, tx1 - 4)
+                ty1 = max(0, ty1 - 4)
+                tx2 = min(img_w, tx2 + 4)
+                ty2 = min(img_h, ty2 + 4)
+                if tx2 > tx1 + 14 and ty2 > ty1 + 14:
+                    t_roi = result[ty1:ty2, tx1:tx2]
+                    bg_arr = np.array(bg_rgb, dtype=np.float32)
+                    border_px = np.concatenate(
+                        [t_roi[0, :], t_roi[-1, :], t_roi[:, 0], t_roi[:, -1]], axis=0
+                    ).astype(np.float32)
+                    border_uniform = float(np.mean(np.linalg.norm(border_px - bg_arr, axis=1) < 26.0))
+                    if border_uniform >= 0.78:
+                        t_dists = np.linalg.norm(t_roi.astype(np.float32) - bg_arr, axis=2)
+                        ink_mask = (t_dists > 42.0).astype(np.uint8) * 255
+                        # Keep only ink components that do NOT touch the outer border of parent_text_box
+                        n_lbl, lbls, st, _ = cv2.connectedComponentsWithStats(ink_mask, connectivity=8)
+                        rh_t, rw_t = ty2 - ty1, tx2 - tx1
+                        clean_t = np.zeros((rh_t, rw_t), dtype=np.uint8)
+                        for l_id in range(1, n_lbl):
+                            lx_c = int(st[l_id, cv2.CC_STAT_LEFT])
+                            ly_c = int(st[l_id, cv2.CC_STAT_TOP])
+                            lw_c = int(st[l_id, cv2.CC_STAT_WIDTH])
+                            lh_c = int(st[l_id, cv2.CC_STAT_HEIGHT])
+                            if lx_c <= 0 or ly_c <= 0 or (lx_c + lw_c) >= rw_t or (ly_c + lh_c) >= rh_t:
+                                continue
+                            clean_t[lbls == l_id] = 255
+                        if cv2.countNonZero(clean_t) > 0:
+                            clean_t = cv2.dilate(
+                                clean_t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1
+                            )
+                            t_roi[clean_t > 0] = bg_rgb
         else:
             bubble.bg_mode = "complex"
             for line in bubble.lines:
