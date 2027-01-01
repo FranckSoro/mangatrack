@@ -8,7 +8,7 @@
     <section class="relative rounded-2xl overflow-hidden mt-surface p-6 sm:p-8">
         <div class="flex flex-col sm:flex-row items-center gap-6">
             <div class="w-24 h-24 rounded-2xl overflow-hidden ring-2 ring-primary/60 shadow-xl shrink-0">
-                <img src="https://ui-avatars.com/api/?name={{ user.username|urlencode }}&background=e11d48&color=fff&size=200" alt="{{ user.username }}" class="w-full h-full object-cover" />
+                <div class="w-full h-full flex items-center justify-center text-3xl font-extrabold text-white bg-rose-600 select-none" aria-hidden="true">{{ user.username|make_list|first|upper }}</div>
             </div>
             <div class="flex-1 text-center sm:text-left space-y-2">
                 <h1 class="font-display text-2xl sm:text-3xl font-extrabold">{{ user.username }}</h1>

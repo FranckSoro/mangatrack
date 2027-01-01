@@ -29,7 +29,7 @@
 
     <link rel="stylesheet" href="{% static 'css/dist/styles.css' %}">
     <!-- HTMX -->
-    <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" crossorigin="anonymous"></script>
+    <script src="{% static 'js/htmx.min.js' %}"></script>
 
     <style>
         @keyframes slideIn {
@@ -188,7 +188,7 @@
                 <div class="dropdown dropdown-end">
                     <div tabindex="0" role="button" class="flex items-center gap-2 p-1 xl:pl-1 xl:pr-2.5 rounded-full bg-base-100/80 border border-base-content/10 hover:border-primary/50 transition-all cursor-pointer">
                         <div class="w-7 h-7 rounded-full overflow-hidden ring-1 ring-base-content/20 shrink-0">
-                            <img src="https://ui-avatars.com/api/?name={{ user.username|urlencode }}&background=e11d48&color=fff&size=80" alt="{{ user.username }}" class="w-full h-full object-cover" />
+                            <div class="w-full h-full flex items-center justify-center text-[11px] font-extrabold text-white bg-rose-600 select-none" aria-hidden="true">{{ user.username|make_list|first|upper }}</div>
                         </div>
                         <span class="hidden xl:inline text-xs font-semibold max-w-[96px] truncate">{{ user.username }}</span>
                     </div>
