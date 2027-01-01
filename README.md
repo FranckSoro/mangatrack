@@ -73,8 +73,20 @@ mangatrack/
 ├── pyproject.toml              # Dépendances web Python (prod + extra [dev])
 ├── requirements.txt            # Dépendances web de production figées
 ├── requirements-dev.txt        # Dépendances de développement local
+├── docs/                       # Analyses techniques du projet
+│   ├── ANALYSE.md              # Architecture, chiffres clés, points forts, risques & recommandations
+│   ├── OPTIMISATION-TRADUCTION.md # Diagnostic latence (serveur vs code) & plan d'optimisation
+│   └── AMELIORATIONS.md        # Observabilité, CI/CD, quotas, email, sauvegardes, tests, monitoring
 └── .env.example                # Modèle des variables d'environnement
 ```
+
+## Documentation & Analyses
+
+Analyses techniques du projet (état au 02/01/2027) :
+
+- **[Analyse technique](docs/ANALYSE.md)** — architecture, chiffres clés, points forts, risques et recommandations.
+- **[Optimisation de la traduction](docs/OPTIMISATION-TRADUCTION.md)** — diagnostic de la latence (serveur vs code) et plan d'optimisation.
+- **[Améliorations transverses](docs/AMELIORATIONS.md)** — observabilité, CI/CD, anti-abus/quotas, email, sauvegardes, tests, monitoring.
 
 ## Installation en local
 
