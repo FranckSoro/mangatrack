@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 from django.shortcuts import render, get_object_or_404, redirect
+from django.http import HttpResponse
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import login
 from django.contrib.auth.forms import UserCreationForm, PasswordChangeForm, PasswordResetForm
@@ -463,6 +464,9 @@ def series_detail(request, slug):
         last_read_by_series={series.id: last_chapter},
     ).get(series.id)
     next_unread_unified = unified_overview.next_unread_chapter(last_chapter) if unified_overview else None
+    at_latest = bool(
+        unified_overview and unified_overview.chapters and next_unread_unified is None
+    )
 
     # Historique récent (pagination)
     history = user_series.reading_entries.order_by('-read_at')[:20]
@@ -480,6 +484,7 @@ def series_detail(request, slug):
         'source_links': source_links,
         'unified_overview': unified_overview,
         'next_unread_unified': next_unread_unified,
+        'at_latest': at_latest,
         'status_choices': UserSeries.STATUS_CHOICES,
         'score_range': range(1, 11),
         'history': history,
@@ -678,7 +683,22 @@ def quick_chapter(request, slug):
         except InvalidOperation:
             return redirect('tracker:series_detail', slug=slug)
     else:
-        new_chapter = user_series.next_chapter_number(last_chapter)
+        # Auto +1 : ne marquer « lu » que si un vrai chapitre suivant existe dans la grille unifiée.
+        unified = build_unified_overviews_for_series_ids(
+            [series.id],
+            last_read_by_series={series.id: last_chapter},
+        ).get(series.id)
+        next_release = unified.next_unread_chapter(last_chapter) if unified else None
+        if unified and unified.chapters and next_release is None:
+            # Déjà à jour : aucun chapitre au-delà du dernier lu → on évite de créer un chapitre fantôme.
+            msg = 'Déjà à jour — aucun nouveau chapitre disponible.'
+            if request.headers.get('HX-Request'):
+                resp = HttpResponse(status=204)
+                resp['HX-Trigger'] = json.dumps({'showToast': {'message': msg, 'type': 'info'}})
+                return resp
+            messages.info(request, msg)
+            return redirect('tracker:series_detail', slug=slug)
+        new_chapter = next_release.chapter_number if next_release else user_series.next_chapter_number(last_chapter)
 
     # Protection anti-double-clic (5 secondes)
     recent_dup = user_series.reading_entries.filter(

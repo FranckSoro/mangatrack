@@ -393,7 +393,7 @@ def _emit_notifications_for_new_releases(
       skipped if the chapter is locked or already available in FR on the same series.
     - Deduplication: never notifies a user whose `last_chapter_read >= chapter_number`.
     """
-    unlocked = [r for r in new_releases if not r.is_locked]
+    unlocked = [r for r in new_releases if not r.is_effectively_locked]
     if not unlocked:
         return 0
 
@@ -405,8 +405,9 @@ def _emit_notifications_for_new_releases(
             ChapterRelease.objects.filter(
                 source_link__series=series,
                 source_link__source__language__istartswith='fr',
-                is_locked=False,
-            ).values_list('chapter_number', flat=True)
+            )
+            .filter(Q(is_locked=False) | Q(unlock_at__lte=timezone.now()))
+            .values_list('chapter_number', flat=True)
         )
         unlocked = [r for r in unlocked if r.chapter_number not in fr_numbers]
         if not unlocked:
@@ -547,7 +548,7 @@ def upsert_chapters_for_link(
                     updated_count += 1
 
         # Refresh denormalized latest metadata on SeriesSourceLink
-        all_unlocked = [c for c in existing_map.values() if not c.is_locked]
+        all_unlocked = [c for c in existing_map.values() if not c.is_effectively_locked]
         pool = all_unlocked or list(existing_map.values())
         if pool:
             latest = max(pool, key=lambda c: c.chapter_number)

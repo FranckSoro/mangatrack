@@ -2,13 +2,15 @@
 <div class="p-5 space-y-4">
     <div class="flex items-center justify-between">
         <h3 class="font-display font-bold text-base">Enregistrer un chapitre</h3>
+        {% if not at_latest %}
         <button type="button"
                 hx-post="{% url 'tracker:quick_chapter' user_series.series.slug %}?target=detail"
                 hx-swap="none"
                 hx-disabled-elt="this"
                 class="btn btn-xs btn-primary rounded-full font-mono-num px-3">
-            +1 (Ch. {{ next_chapter|default:1|format_chapter }})
+            +1 (Ch. {% if next_unread_unified %}{{ next_unread_unified.formatted_number }}{% else %}{{ next_chapter|default:1|format_chapter }}{% endif %})
         </button>
+        {% endif %}
     </div>
 
     <form method="post"
